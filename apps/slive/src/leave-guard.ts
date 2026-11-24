@@ -75,9 +75,14 @@ export class LeaveGuard {
   }
 
   async skip(): Promise<void> {
-    if (this.state && this.state.failedPage !== null && !this.state.saving) {
+    const state = this.state;
+    if (
+      state !== null &&
+      (state.intent === 'library' || state.intent === 'close') &&
+      state.failedPage !== null &&
+      !state.saving
+    )
       await this.finish(true);
-    }
   }
 
   private pages(deckIds: string[]): number[] {

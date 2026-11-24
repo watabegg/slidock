@@ -28,6 +28,8 @@ interface NativeFrameControllerCallbacks {
   onError: (message: string) => void;
 }
 
+const previewViewport = { width: 960, height: 540 };
+
 // The controlled frame protocol is typed here; retain the existing runtime
 // origin, mount, token and revision checks below.
 interface NativeFrameMessage {
@@ -97,6 +99,25 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       documentTokens: [],
       readyLatenciesMs: [],
     };
+    if (this.preview) {
+      // Slidev's CSS zoom leaves WebKit's text too large in a small viewport.
+      // Lay out the slide at playback size and scale the whole iframe instead.
+      const container = frame.parentElement!;
+      const resize = () => {
+        const scale = Math.min(
+          container.clientWidth / previewViewport.width,
+          container.clientHeight / previewViewport.height,
+        );
+        const transform = `scale(${scale})`;
+        this.active.frame.style.transform = transform;
+        if (this.standby) this.standby.frame.style.transform = transform;
+      };
+      frame.style.width = `${previewViewport.width}px`;
+      frame.style.height = `${previewViewport.height}px`;
+      frame.style.transformOrigin = 'top left';
+      resize();
+      new ResizeObserver(resize).observe(container);
+    }
   }
 
   slot(frame: HTMLIFrameElement): NativeFrameSlot {

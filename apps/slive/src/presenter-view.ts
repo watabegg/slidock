@@ -56,14 +56,27 @@ function closePopover(returnFocus: boolean): void {
   if (returnFocus) chip.focus();
 }
 
+/** Keeps the open popover above the notes: its bottom stays within the slide frame (presenter)
+ * or the window (library); the rest scrolls inside it. */
+function fitPopover(): void {
+  const popover = byId('slideshow-popover');
+  if (popover.hidden) return;
+  const library = document.body.classList.contains('library-open');
+  const limit = library ? window.innerHeight - 8 : byId('viewer').getBoundingClientRect().bottom;
+  const top = popover.getBoundingClientRect().top;
+  popover.style.maxHeight = `${Math.max(120, Math.floor(limit - top))}px`;
+}
+
 function mountPopover(): void {
   const chip = byId<HTMLButtonElement>('slideshow-chip');
   const popover = byId('slideshow-popover');
   const open = (): void => {
     popover.hidden = false;
     chip.setAttribute('aria-expanded', 'true');
+    fitPopover();
     popover.querySelector<HTMLElement>('select,button:not(:disabled),input')?.focus();
   };
+  window.addEventListener('resize', fitPopover);
   chip.addEventListener('click', () => (popover.hidden ? open() : closePopover(true)));
   popover.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
@@ -81,7 +94,13 @@ function mountPopover(): void {
     'pointerdown',
     (event) => {
       const target = event.target as Node;
-      if (!popover.contains(target) && !chip.contains(target)) closePopover(false);
+      if (popover.hidden || popover.contains(target) || chip.contains(target)) return;
+      closePopover(false);
+      // Back to the chip unless the click itself moved focus somewhere (a button, the notes…).
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body) chip.focus({ preventScroll: true });
+      });
     },
     true,
   );
@@ -112,7 +131,10 @@ function mountSplitter(): void {
     splitter.setAttribute('aria-valuenow', String(Math.round((value / Math.max(max, 1)) * 100)));
     splitter.setAttribute('aria-valuetext', `スライドの幅 ${value}px`);
   };
-  layoutStage = () => apply(lastStageWidth);
+  layoutStage = () => {
+    apply(lastStageWidth);
+    fitPopover();
+  };
   new ResizeObserver(layoutStage).observe(column);
   layoutStage();
 
@@ -230,8 +252,9 @@ function renderSlideshow(vm: PresenterViewModel): void {
   const text = slideshowChipText(slideshow, vm.blackout, pageText);
   setAttr(chip, 'data-phase', slideshow.phase);
   setAttr(chip, 'data-blackout', String(vm.blackout && slideshow.phase !== 'hidden'));
-  setAttr(chip, 'aria-label', text.aria);
-  setText(byId('slideshow-chip-state'), text.state);
+  setLabel(chip, text.aria);
+  setText(byId('slideshow-chip-name'), text.name);
+  setText(byId('slideshow-chip-suffix'), text.suffix);
   const indicator = chip.querySelector<HTMLElement>('.chip-indicator')!;
   if (slideshow.phase === 'unconfirmed' && !vm.blackout) setIcon(indicator, 'warn');
   else if (indicator.hasAttribute('data-icon-current')) {
@@ -543,8 +566,8 @@ function renderLeave(vm: PresenterViewModel): void {
   setDisabled(confirm, leave.saving);
   setAttr(dialog, 'aria-busy', String(leave.saving));
   const skip = byId<HTMLButtonElement>('leave-skip');
-  setText(skip, texts.skip);
-  setHidden(skip, leave.failedPage === null);
+  setText(skip, texts.skip ?? '');
+  setHidden(skip, leave.failedPage === null || texts.skip === null);
   setDisabled(skip, leave.saving);
   if (!dialog.open) {
     leaveReturnFocus =

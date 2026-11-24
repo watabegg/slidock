@@ -3,8 +3,11 @@
 //   node apps/slive/scripts/ui-fixture.mjs [--out <dir>] [--only <case,...>] [--size 1180x820,800x600]
 //                                          [--theme light,dark]
 //
-// Writes <out>/<case>-<width>x<height>-<theme>.png and <out>/report.json. The report lists the
-// width of the title bar's drag space (it must stay at 80px or more) for each shot.
+// Writes <out>/<case>-<width>x<height>-<theme>.png and <out>/report.json. Each shot fails when
+// the title bar's drag space is under 80px, the page scrolls sideways, the window controls leave
+// the window, or a resize band does not get the pointer at its edge. With an open popover it
+// also fails when the popover reaches below the slide frame, when Tab cannot reach the end
+// button, or when an outside click does not return focus to the chip.
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -90,20 +93,117 @@ try {
           const viewer = document.getElementById('viewer').getBoundingClientRect();
           const rail = document.getElementById('rail').getBoundingClientRect();
           const overflow = document.documentElement.scrollWidth > window.innerWidth;
+          const close = document.querySelector('.window-close').getBoundingClientRect();
+          const chip = document.getElementById('slideshow-chip').getBoundingClientRect();
+          // Resize bands: the element under each window edge must be that band.
+          const w = window.innerWidth;
+          const h = window.innerHeight;
+          const band = document.querySelector('[data-resize-edge]');
+          // A modal dialog sits in the top layer and takes the pointer on purpose.
+          const bandsActive =
+            !document.querySelector('dialog:modal') &&
+            getComputedStyle(band).display !== 'none' &&
+            getComputedStyle(band).pointerEvents !== 'none';
+          const points = {
+            North: [w / 2, 2],
+            South: [w / 2, h - 2],
+            East: [w - 2, h / 2],
+            West: [2, h / 2],
+            NorthEast: [w - 2, 2],
+            NorthWest: [2, 2],
+            SouthEast: [w - 2, h - 2],
+            SouthWest: [2, h - 2],
+          };
+          const resizeMisses = bandsActive
+            ? Object.entries(points)
+                .filter(
+                  ([edge, [x, y]]) => document.elementFromPoint(x, y)?.dataset?.resizeEdge !== edge,
+                )
+                .map(([edge, [x, y]]) => {
+                  const hit = document.elementFromPoint(x, y);
+                  return `${edge}->${hit?.id || hit?.className || hit?.tagName}`;
+                })
+            : null;
+          const popover = document.getElementById('slideshow-popover');
+          const library = document.body.classList.contains('library-open');
+          const popoverRect = popover.hidden ? null : popover.getBoundingClientRect();
+          const popoverLimit = library ? h : viewer.bottom;
           return {
             dragSpace: Math.round(space.width),
             viewer: [Math.round(viewer.width), Math.round(viewer.height)],
             rail: Math.round(rail.width),
             horizontalOverflow: overflow,
+            closeRight: Math.round(close.right * 100) / 100,
+            chipWidth: Math.round(chip.width * 100) / 100,
+            resizeMisses,
+            popoverBottom: popoverRect && Math.round(popoverRect.bottom * 100) / 100,
+            popoverLimit: popoverRect && Math.round(popoverLimit * 100) / 100,
           };
         });
         const file = `${item.name}-${width}x${height}-${theme}.png`;
         await tab.screenshot({ path: resolve(out, file) });
-        const ok = errors.length === 0 && metrics.dragSpace >= 80 && !metrics.horizontalOverflow;
+        const problems = [];
+        if (metrics.dragSpace < 80) problems.push('drag space');
+        if (metrics.horizontalOverflow) problems.push('horizontal overflow');
+        if (metrics.closeRight > width) problems.push('close button outside the window');
+        if (metrics.resizeMisses?.length) problems.push(`resize ${metrics.resizeMisses.join(',')}`);
+        if (metrics.popoverBottom !== null && metrics.popoverBottom > metrics.popoverLimit + 0.5)
+          problems.push('popover below the slide frame');
+        if (item.open === 'popover') {
+          // Tab must reach the end button (when shown) inside the scrolling popover.
+          const endShown = await tab.evaluate(() => {
+            const end = document.getElementById('slideshow-end');
+            return !document.getElementById('slideshow-end-row').hidden && !end.disabled;
+          });
+          if (endShown) {
+            let reached = false;
+            for (let step = 0; step < 12 && !reached; step++) {
+              await tab.keyboard.press('Tab');
+              reached = await tab.evaluate(() => document.activeElement?.id === 'slideshow-end');
+            }
+            const visible = await tab.evaluate(() => {
+              const end = document.getElementById('slideshow-end').getBoundingClientRect();
+              const box = document.getElementById('slideshow-popover').getBoundingClientRect();
+              return end.top >= box.top - 0.5 && end.bottom <= box.bottom + 0.5;
+            });
+            metrics.endReachable = reached && visible;
+            if (!metrics.endReachable) problems.push('end button not reachable by Tab');
+          }
+          // An outside click on a non-focusable area closes the popover and refocuses the chip.
+          await tab.evaluate(() =>
+            document.getElementById('slideshow-popover').querySelector('select')?.focus(),
+          );
+          const outside = await tab.evaluate(() => {
+            const box = document.getElementById('notes-panel').getBoundingClientRect();
+            return document.body.classList.contains('library-open')
+              ? [20, window.innerHeight - 20]
+              : [box.left + box.width / 2, box.bottom - 20];
+          });
+          await tab.mouse.click(outside[0], outside[1]);
+          await tab.waitForTimeout(50);
+          metrics.outsideClickFocus = await tab.evaluate(() =>
+            document.getElementById('slideshow-popover').hidden
+              ? document.activeElement?.id
+              : 'open',
+          );
+          if (metrics.outsideClickFocus !== 'slideshow-chip')
+            problems.push(`outside click focus ${metrics.outsideClickFocus}`);
+        }
+        const ok = errors.length === 0 && problems.length === 0;
         if (!ok) failures++;
-        report.push({ case: item.name, width, height, theme, file, ...metrics, errors, ok });
+        report.push({
+          case: item.name,
+          width,
+          height,
+          theme,
+          file,
+          ...metrics,
+          problems,
+          errors,
+          ok,
+        });
         console.log(
-          `${ok ? 'ok  ' : 'FAIL'} ${file} drag=${metrics.dragSpace}px viewer=${metrics.viewer.join('x')} rail=${metrics.rail}${errors.length ? ` errors=${errors.join(' | ')}` : ''}`,
+          `${ok ? 'ok  ' : 'FAIL'} ${file} drag=${metrics.dragSpace}px viewer=${metrics.viewer.join('x')} rail=${metrics.rail} chip=${metrics.chipWidth} close=${metrics.closeRight}${problems.length ? ` problems=${problems.join(' | ')}` : ''}${errors.length ? ` errors=${errors.join(' | ')}` : ''}`,
         );
         await context.close();
       }

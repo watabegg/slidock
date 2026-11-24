@@ -20,10 +20,10 @@ args.log.parent.mkdir(parents=True, exist_ok=True)
 args.config = args.config.resolve()
 config = json.loads(args.config.read_text())
 source_root = Path(config['approvedSourceRoot']).resolve()
-sources = [Path(item['source']).resolve() for item in config['notes'].values()]
-if any(not source.is_relative_to(source_root) for source in sources):
+sources = {deck_id: Path(item['source']).resolve() for deck_id, item in config['notes'].items()}
+if any(not source.is_relative_to(source_root) for source in sources.values()):
     raise SystemExit('notes source outside the approved root')
-original = {source: source.read_bytes() for source in sources}
+original = {source: source.read_bytes() for source in sources.values()}
 process = None
 qa = None
 error = None
@@ -70,7 +70,19 @@ decorations = startup_record('WINDOW_DECORATIONS ')
 startup_ok = startup == {'presenterVisible': True, 'audienceVisible': False}
 decorations_ok = decorations == {'presenter': False, 'audience': True}
 unchanged = all(source.read_bytes() == before for source, before in original.items())
-result = {'startupWindows': startup, 'startupPassed': startup_ok, 'windowDecorations': decorations, 'qa': qa, 'error': error, 'sourceRestored': unchanged, 'sourceSHA256': {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}, 'log': str(args.log)}
+result = {
+    'startupWindows': startup,
+    'startupPassed': startup_ok,
+    'windowDecorations': decorations,
+    'qa': qa,
+    'error': error,
+    'sourceRestored': unchanged,
+    'sourceSHA256': {
+        deck_id: hashlib.sha256(path.read_bytes()).hexdigest()
+        for deck_id, path in sources.items()
+    },
+    'log': args.log.name,
+}
 if (args.config.parent / 'notes-before.md').exists() and (args.config.parent / 'notes-after.md').exists():
     with (root / 'artifacts/notes-save.diff').open('w') as diff:
         subprocess.run(['git', 'diff', '--no-index', str(args.config.parent / 'notes-before.md'), str(args.config.parent / 'notes-after.md')], stdout=diff, check=False)

@@ -48,7 +48,10 @@ fn main() {
     let mut notes = HashMap::new();
     if remote_origin.is_none() {
         for (id, map) in file_config.notes {
-            match slive_core::NotesDocument::open(map, &file_config.approved_source_root) {
+            match slive::local_notes::LocalNotesDocument::open(
+                map,
+                &file_config.approved_source_root,
+            ) {
                 Ok(document) => {
                     notes.insert(id, document);
                 }

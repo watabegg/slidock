@@ -63,7 +63,8 @@ export function draftMessage(drafts: { page: number; status: string }[]): {
   return { text: `${drafts.length}件のノートが未保存`, button: 'すべて保存' };
 }
 
-const leaveTexts: Record<LeaveState['intent'], { body: string; confirm: string; skip: string }> = {
+/** 保存せずに進めるのは一覧に戻るときと終了するときだけ（skip がない契機はボタンを出さない）。 */
+const leaveTexts: Record<string, { body: string; confirm: string; skip: string | null }> = {
   library: {
     body: '保存してから一覧に戻ります。',
     confirm: '保存して戻る',
@@ -72,12 +73,12 @@ const leaveTexts: Record<LeaveState['intent'], { body: string; confirm: string; 
   'switch-deck': {
     body: '保存してから資料を切り替えます。',
     confirm: '保存して切り替える',
-    skip: '保存せずに切り替える',
+    skip: null,
   },
   connect: {
     body: '保存してから接続先を変更します。',
     confirm: '保存して変更',
-    skip: '保存せずに変更',
+    skip: null,
   },
   close: { body: '保存してから終了します。', confirm: '保存して終了', skip: '保存せずに終了' },
 };
@@ -86,10 +87,10 @@ export function leaveMessages(leave: LeaveState): {
   title: string;
   body: string;
   confirm: string;
-  skip: string;
+  skip: string | null;
   error: string;
 } {
-  const texts = leaveTexts[leave.intent];
+  const texts = leaveTexts[leave.intent] ?? leaveTexts.library!;
   return {
     title:
       leave.pages.length === 1
@@ -109,7 +110,8 @@ export function displayLabel(name: string | null, index: number | null): string 
   return index === null ? null : `画面 ${index + 1}`;
 }
 
-export type ChipText = { state: string; aria: string };
+/** name は幅が足りなければ省略する部分（表示先名など）、suffix は常に見せる部分。 */
+export type ChipText = { name: string; suffix: string; state: string; aria: string };
 
 /** チップの状態文言（「スライドショー 」の語を除いた部分）。 */
 export function slideshowChipText(
@@ -118,26 +120,28 @@ export function slideshowChipText(
   pageText: string | null,
 ): ChipText {
   const actual = slideshow.actual;
-  let state: string;
+  let name: string;
+  let suffix = '';
   switch (slideshow.phase) {
     case 'hidden':
-      state = '非表示';
+      name = '非表示';
       break;
     case 'checking':
-      state = '確認中';
+      name = '確認中';
       break;
     case 'confirmed': {
-      state = displayLabel(actual.displayName, actual.displayIndex) ?? '表示中';
-      if (actual.fullscreen === false) state += '・ウィンドウ表示';
+      name = displayLabel(actual.displayName, actual.displayIndex) ?? '表示中';
+      if (actual.fullscreen === false) suffix += '・ウィンドウ表示';
       break;
     }
     case 'unconfirmed':
-      state = '表示先未確認';
+      name = '表示先未確認';
       break;
   }
-  if (blackout && slideshow.phase !== 'hidden') state += '・暗転中';
-  if (pageText && slideshow.phase !== 'hidden') state += `・${pageText}`;
-  return { state, aria: `スライドショー: ${state}` };
+  if (blackout && slideshow.phase !== 'hidden') suffix += '・暗転中';
+  if (pageText && slideshow.phase !== 'hidden') suffix += `・${pageText}`;
+  const state = name + suffix;
+  return { name, suffix, state, aria: `スライドショー: ${state}` };
 }
 
 export function requestText(slideshow: SlideshowState): string {

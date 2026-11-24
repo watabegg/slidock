@@ -8,6 +8,9 @@ pub mod catalog;
 pub mod preferences;
 
 #[cfg(any(feature = "desktop", test))]
+pub mod local_notes;
+
+#[cfg(any(feature = "desktop", test))]
 pub mod slideshow_state;
 
 #[cfg(any(feature = "desktop", test))]

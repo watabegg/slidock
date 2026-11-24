@@ -166,13 +166,13 @@ impl Controller {
 
 /// Mapping is generated locally from the same parser used to build the source deck.
 /// The public viewer receives neither the source path nor this mapping.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteSlot {
     pub start: usize,
     pub end: usize,
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteMap {
     pub source: PathBuf,

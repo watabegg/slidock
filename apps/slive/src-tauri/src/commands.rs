@@ -1,5 +1,6 @@
 use serde::Serialize;
 use slive::config::ConfigWriteLock;
+use slive::local_notes::LocalNotesDocument;
 use slive_core::{
     Action, Controller, Deck, DeckSwitch, Input, NotesDocument, Session, SidecarNotes,
     SwitchOutcome, UiError, UiErrorCode, ViewerRole,
@@ -14,7 +15,7 @@ pub(crate) struct Runtime {
     viewer_origin: String,
     pub(crate) config_path: PathBuf,
     base_config_path: PathBuf,
-    notes: Mutex<HashMap<String, NotesDocument>>,
+    notes: Mutex<HashMap<String, LocalNotesDocument>>,
     pub(crate) remote_origin: Option<String>,
     remote_notes: Mutex<Option<RemoteNotes>>,
     notes_evidence_recorded: std::sync::atomic::AtomicBool,
@@ -30,7 +31,7 @@ impl Runtime {
         viewer_origin: String,
         config_path: PathBuf,
         base_config_path: PathBuf,
-        notes: HashMap<String, NotesDocument>,
+        notes: HashMap<String, LocalNotesDocument>,
         remote_origin: Option<String>,
     ) -> Self {
         Self {
@@ -342,31 +343,15 @@ fn save_note(
         fs::write(evidence.join("notes-before.md"), document.source_bytes())
             .map_err(|e| e.to_string())?;
     }
-    let mut config = slive::config::load(&state.config_path)?.config;
-    if config
-        .notes
-        .get(&deck_id)
-        .is_none_or(|map| map.revision != document.revision())
-    {
-        return Err("private mapping changed outside the session; reload".into());
-    }
-    let revision = document.save(page, &expected_revision, &text)?;
-    config.notes.insert(deck_id, document.mapping());
-    use std::io::Write;
-    let metadata_error =
-        |error: &dyn std::fmt::Display| format!("notes saved but metadata update failed: {error}");
-    let mut staged = tempfile::NamedTempFile::new_in(state.config_path.parent().unwrap())
-        .map_err(|e| metadata_error(&e))?;
-    staged
-        .write_all(&serde_json::to_vec_pretty(&config).map_err(|e| metadata_error(&e))?)
-        .map_err(|e| metadata_error(&e))?;
-    staged
-        .as_file()
-        .sync_all()
-        .map_err(|e| metadata_error(&e))?;
-    staged
-        .persist(&state.config_path)
-        .map_err(|e| metadata_error(&e))?;
+    let config = slive::config::load(&state.config_path)?.config;
+    let revision = document.save(
+        &deck_id,
+        page,
+        &expected_revision,
+        &text,
+        config,
+        |updated| slive::preferences::write_json(&state.config_path, updated),
+    )?;
     if record {
         fs::write(evidence.join("notes-after.md"), document.source_bytes())
             .map_err(|e| e.to_string())?;
@@ -433,11 +418,12 @@ pub(crate) async fn capture(
         return Err("invalid fixed capture target".into());
     }
     let target = app.get_webview_window(&label).ok_or("viewer missing")?;
+    let image_name = format!("{name}-{label}.png");
     let output = state
         .config_path
         .parent()
         .ok_or("config path has no parent directory")?
-        .join(format!("{name}-{label}.png"));
+        .join(&image_name);
     target.show().map_err(|e| e.to_string())?;
     target.set_focus().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(|| {
@@ -461,8 +447,9 @@ pub(crate) async fn capture(
                                 surface.write_to_png(&mut file).map_err(|e| e.to_string())
                             })
                     });
-                    println!("CAPTURE {} {:?}", output.display(), saved);
-                    let _ = send.try_send(saved.map(|_| output.display().to_string()));
+                    let status = if saved.is_ok() { "ok" } else { "failed" };
+                    println!("CAPTURE {image_name} {status}");
+                    let _ = send.try_send(saved.map(|_| image_name.clone()));
                 },
             );
         })

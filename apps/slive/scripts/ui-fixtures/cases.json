@@ -597,5 +597,109 @@
     "library": {
       "openingDeckId": "lt/tauri-presenter"
     }
+  },
+  {
+    "name": "long-display-name",
+    "presenter": {
+      "slideshow": {
+        "request": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        },
+        "actual": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        }
+      }
+    }
+  },
+  {
+    "name": "long-display-name-blackout",
+    "presenter": {
+      "blackout": true,
+      "slideshow": {
+        "request": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160",
+          "fullscreen": false
+        },
+        "actual": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160",
+          "fullscreen": false
+        }
+      }
+    }
+  },
+  {
+    "name": "long-display-name-open",
+    "open": "popover",
+    "presenter": {
+      "slideshow": {
+        "request": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        },
+        "actual": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        }
+      }
+    }
+  },
+  {
+    "name": "library-long-display-name",
+    "presenter": {
+      "screen": "library",
+      "slideshow": {
+        "request": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        },
+        "actual": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        }
+      }
+    }
+  },
+  {
+    "name": "library-popover",
+    "open": "popover",
+    "presenter": {
+      "screen": "library",
+      "slideshow": {
+        "phase": "unconfirmed",
+        "actual": {
+          "displayIndex": null,
+          "displayName": null
+        }
+      }
+    }
+  },
+  {
+    "name": "library-long-display-name-windows",
+    "presenter": {
+      "screen": "library",
+      "slideshow": {
+        "request": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        },
+        "actual": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        }
+      },
+      "window": {
+        "platform": "windows"
+      }
+    }
+  },
+  {
+    "name": "long-display-name-windows",
+    "presenter": {
+      "slideshow": {
+        "request": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        },
+        "actual": {
+          "displayName": "会議室B 天井プロジェクター EPSON EB-PU2010B (HDMI-2 / DisplayPort 経由) 3840×2160"
+        }
+      },
+      "window": {
+        "platform": "windows"
+      }
+    }
   }
 ]

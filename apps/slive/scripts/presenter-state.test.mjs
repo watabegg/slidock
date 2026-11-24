@@ -151,9 +151,22 @@ test('U4 skip is enabled after save failure and the remaining drafts survive lea
   });
   assert.deepEqual(guard.state.pages, [2, 3]);
   assert.equal(guard.state.slideshowContinues, false);
-  guard.cancel();
+  await guard.confirm();
+  await guard.skip();
   await closing;
-  assert.equal(left, 1);
+  assert.equal(left, 2);
+  for (const intent of ['switch-deck', 'connect']) {
+    const request = guard.request(intent, 'deck', async () => {
+      left++;
+    });
+    await guard.confirm();
+    assert.equal(guard.state.failedPage, 2);
+    await guard.skip();
+    assert.equal(left, 2);
+    assert.equal(guard.state.intent, intent);
+    guard.cancel();
+    await request;
+  }
 });
 
 test('next preview follows the core click-first bounds and ends at the last click', () => {

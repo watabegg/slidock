@@ -58,8 +58,8 @@ type NativeQaElementMap = {
       check(
         'library groups decks by category',
         [...document.querySelectorAll('.library-category > h2')]
-          .map((heading) => heading.textContent)
-          .join(',') === 'aaa,bbb',
+          .map((heading) => heading.textContent?.replace(/\s+/g, ''))
+          .join(',') === 'aaa2,bbb2',
       );
       check(
         'library shows the title bar and search',
@@ -85,7 +85,8 @@ type NativeQaElementMap = {
       check(
         'sidebar selects a category',
         document.querySelectorAll('.deck-card').length === 2 &&
-          document.querySelector('.library-category > h2')!.textContent === 'bbb',
+          document.querySelector('.library-category > h2')!.textContent?.replace(/\s+/g, '') ===
+            'bbb2',
       );
       document.querySelector<HTMLButtonElement>('#library-categories button')!.click();
       check(
@@ -583,7 +584,13 @@ type NativeQaElementMap = {
     check('leaving prompts for saving', !document.body.classList.contains('library-open'));
     button('leave-cancel').click();
     await poc.action('previous');
-    await until(() => document.getElementById('notes-read')?.textContent?.trim() === draft.trim());
+    const expectedParagraphs = draft.split(/\n+/).filter((line) => line.trim());
+    await until(
+      () =>
+        JSON.stringify(
+          [...document.querySelectorAll('#notes-read > p')].map((line) => line.textContent),
+        ) === JSON.stringify(expectedParagraphs),
+    );
     await editNote();
     editText(original);
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

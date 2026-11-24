@@ -178,6 +178,7 @@ async function mountApp(): Promise<void> {
 
   function showHome(open: boolean): void {
     homeOpen = open;
+    if (!open) syncPreview();
     draw();
     if (open) library?.focus(opened ? state.deckId : null);
     else el('home-button')?.focus();
@@ -222,7 +223,17 @@ async function mountApp(): Promise<void> {
     if (!acceptsSwitch(switchState, next)) return;
     switchState = next;
     frames.discardPreparation();
-    draw();
+    if (
+      presenter &&
+      homeOpen &&
+      opened &&
+      next.kind === 'pending' &&
+      next.deckId !== state.deckId
+    ) {
+      showHome(false);
+    } else {
+      draw();
+    }
     for (const waiter of deckWaiters) waiter();
     if (
       next.kind !== 'pending' ||
@@ -332,7 +343,8 @@ async function mountApp(): Promise<void> {
   }
 
   function returnToLibrary(): void {
-    if (!homeOpen) requestLeave('library', async () => showHome(true));
+    if (!homeOpen && switchState.kind !== 'pending')
+      requestLeave('library', async () => showHome(true));
   }
 
   function exitFullscreen(): void {
