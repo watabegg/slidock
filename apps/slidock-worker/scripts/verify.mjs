@@ -169,6 +169,32 @@ try {
         'Workers compile PoC',
       ),
     );
+    const homeLink = page.locator('nav > div > [data-slidock-home-link]:first-child');
+    check(
+      'published runtime puts a single Home link first in the operation bar',
+      (await homeLink.getAttribute('href')) === '/' &&
+        (await homeLink.getAttribute('aria-label')) === 'ホームに戻る' &&
+        (await page.locator('.slide-library-home').count()) === 1,
+    );
+    await page.keyboard.press('Tab');
+    check(
+      'published runtime Home is first in tab order',
+      await homeLink.evaluate((element) => document.activeElement === element),
+    );
+    const embedded = await browser.newPage();
+    try {
+      const url = new URL(original.entry, origin);
+      url.searchParams.set('embedded', 'true');
+      await embedded.goto(url.href);
+      await embedded.locator('.slidev-page[data-slidev-no="1"]').waitFor({ state: 'visible' });
+      check(
+        'embedded published slides hide Home',
+        (await embedded.locator('.slide-library-home').count()) === 0,
+      );
+    } finally {
+      await embedded.close();
+    }
+    await page.evaluate(() => document.activeElement?.blur());
     await page.keyboard.press('ArrowRight');
     await page.locator('.slidev-page[data-slidev-no="2"]').waitFor({ state: 'visible' });
     await page

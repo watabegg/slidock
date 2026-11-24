@@ -35,8 +35,8 @@ try {
     if (!request.url().startsWith(origin)) externalFailures.add(request.url());
   });
   await page.goto(origin);
-  await page.locator('.deck-card').first().waitFor();
-  assert.equal(await page.locator('.deck-card').count(), 5);
+  await page.locator('a.deck-card').first().waitFor();
+  assert.equal(await page.locator('a.deck-card').count(), 5);
   assert.equal(await page.locator('.deck-group').count(), 5);
   assert.equal(await page.locator('.brand span').textContent(), 'Slidock');
   assert.equal(await page.locator('.home-hero').count(), 0);
@@ -46,7 +46,7 @@ try {
     ),
   );
   await page
-    .locator('.deck-card img')
+    .locator('a.deck-card img')
     .evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
   assert.ok(
     await page.locator('.brand img').evaluate((image) => image.complete && image.naturalWidth > 0),
@@ -58,26 +58,40 @@ try {
   checks.push(
     'Five official samples appear under their own theme categories with real thumbnails and Slidock branding',
   );
+  assert.equal(await page.getByRole('button', { name: 'タグで絞り込み' }).count(), 0);
+  assert.equal(await page.locator('.library select').count(), 0);
   for (const sample of samples) {
     const category = sample.id.split('/')[0];
     await page.getByRole('button', { name: category, exact: true }).click();
-    assert.equal(await page.locator('.deck-card').count(), 1);
+    assert.equal(await page.locator('a.deck-card').count(), 1);
     const deck = catalog.decks.find((deck) => deck.id === sample.id);
-    assert.equal(await page.locator('.deck-card').getAttribute('href'), deck.entry);
-    await page.locator('.deck-card').click();
+    assert.equal(await page.locator('a.deck-card').getAttribute('href'), deck.entry);
+    await page.locator('a.deck-card').click();
     await page.locator('.slidev-page[data-slidev-no="1"]').waitFor({ state: 'visible' });
     assert.match(
       await page.evaluate(() => window.__slidevLab.theme),
       new RegExp(`^${sample.package}@`),
     );
+    const homeLink = page.locator('nav > div > [data-slidock-home-link]:first-child');
+    await homeLink.waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(
+      await homeLink.evaluate((element) => document.activeElement === element),
+      true,
+      `${category} cover gives Home the first Tab stop`,
+    );
+    await homeLink.evaluate((element) => element.blur());
     await page.screenshot({ path: join(output, `${sample.profile}.png`) });
     await page.goto(`${origin}/${encodeURIComponent(category)}/example/${deck.pages}`);
     await page
       .locator(`.slidev-page[data-slidev-no="${deck.pages}"]`)
       .waitFor({ state: 'visible' });
-    await page.getByRole('link', { name: 'ホームへ戻る', exact: true }).click();
-    await page.locator('.deck-card').first().waitFor();
-    assert.equal(await page.locator('.deck-card').count(), 5);
+    await homeLink.waitFor();
+    assert.equal(await homeLink.getAttribute('aria-label'), 'ホームに戻る');
+    assert.equal(await page.locator('.slide-library-home').count(), 1);
+    await homeLink.press('Enter');
+    await page.locator('a.deck-card').first().waitFor();
+    assert.equal(await page.locator('a.deck-card').count(), 5);
     checks.push(
       `${category}: category filter, matching theme, first/last slide deep links and return home`,
     );
@@ -90,9 +104,9 @@ try {
   checks.push('Mobile and tablet layouts fit the viewport');
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
-  await page.locator('.deck-card').first().waitFor();
+  await page.locator('a.deck-card').first().waitFor();
   await page.keyboard.press('Tab');
-  assert.equal(await page.locator(':focus').textContent(), 'スライド一覧へ');
+  assert.equal(await page.locator(':focus').textContent(), '資料一覧へ');
   await page.keyboard.press('Enter');
   assert.equal(
     new URL(page.url()).hash,
@@ -104,7 +118,7 @@ try {
   );
   await page.goto(origin);
   await page.locator('.empty-library').waitFor();
-  assert.equal(await page.locator('.deck-card').count(), 0);
+  assert.equal(await page.locator('a.deck-card').count(), 0);
   checks.push('Empty catalog renders an empty state');
   assert.deepEqual(errors, []);
   checks.push('No uncaught browser exceptions');

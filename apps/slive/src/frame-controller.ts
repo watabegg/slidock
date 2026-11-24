@@ -62,6 +62,13 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   declare active: NativeFrameSlot;
   declare standby: NativeFrameSlot | null;
   declare latest: NativeSession | null;
+  private preparation: {
+    slot: NativeFrameSlot;
+    state: NativeSession;
+    settled: boolean;
+    rendered: { report: NativeRenderedReport; origin: string } | null;
+    finish: (outcome: 'ready' | 'failed' | 'cancelled') => void;
+  } | null = null;
   declare readonly stats: NativeFrameStats;
 
   constructor(
@@ -111,36 +118,85 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     return slot;
   }
 
+  private spare(): NativeFrameSlot {
+    if (!this.standby) {
+      const frame = this.active.frame.cloneNode(false) as HTMLIFrameElement;
+      frame.removeAttribute('src');
+      frame.removeAttribute('id');
+      frame.removeAttribute('hidden');
+      frame.classList.add('native-standby');
+      frame.setAttribute('aria-hidden', 'true');
+      frame.tabIndex = -1;
+      this.active.frame.after(frame);
+      this.standby = this.slot(frame);
+    }
+    return this.standby;
+  }
+
+  prepare(state: NativeSession): Promise<'ready' | 'failed' | 'cancelled'> {
+    this.discardPreparation();
+    if (
+      this.active.deckId === state.deckId &&
+      this.latest?.revision === state.revision &&
+      this.active.ready &&
+      !this.active.failed
+    )
+      return Promise.resolve('ready');
+    const slot = this.spare();
+    return new Promise((finish) => {
+      this.preparation = { slot, state, finish, settled: false, rendered: null };
+      this.navigate(slot, state);
+    });
+  }
+
+  discardPreparation(): void {
+    const prepared = this.preparation;
+    if (!prepared) return;
+    this.preparation = null;
+    this.cancel(prepared.slot);
+    prepared.slot.deckId = null;
+    prepared.slot.ready = false;
+    prepared.slot.token = null;
+    prepared.slot.mount = null;
+    prepared.slot.frame.removeAttribute('src');
+    prepared.finish('cancelled');
+  }
+
   update(state: NativeSession): void {
     if (this.latest && state.sessionRevision < this.latest.sessionRevision) return;
     this.latest = { ...state };
+    const prepared = this.preparation;
+    if (
+      prepared?.rendered &&
+      prepared.state.sessionRevision === state.sessionRevision &&
+      prepared.state.deckId === state.deckId &&
+      prepared.state.revision === state.revision &&
+      prepared.state.page === state.page &&
+      prepared.state.clickIndex === state.clickIndex
+    ) {
+      this.preparation = null;
+      this.promote(prepared.slot);
+      this.callbacks.onRendered(prepared.rendered.report, prepared.rendered.origin);
+      return;
+    }
+    if (!prepared || prepared.state.sessionRevision <= state.sessionRevision)
+      this.discardPreparation();
     if (this.active.deckId === state.deckId && !this.active.failed) {
-      if (this.standby) this.cancel(this.standby);
+      if (this.standby && !this.preparation) this.cancel(this.standby);
       this.active.desired = this.latest;
       this.send(this.active);
       return;
     }
-    let target: NativeFrameSlot;
-    if (!this.active.deckId) target = this.active;
-    else {
-      if (!this.standby) {
-        const frame = this.active.frame.cloneNode(false) as HTMLIFrameElement;
-        frame.removeAttribute('src');
-        frame.removeAttribute('id');
-        frame.removeAttribute('hidden');
-        frame.classList.add('native-standby');
-        frame.setAttribute('aria-hidden', 'true');
-        frame.tabIndex = -1;
-        this.active.frame.after(frame);
-        this.standby = this.slot(frame);
-      }
-      target = this.standby;
-    }
+    const target = this.active.deckId ? this.spare() : this.active;
     target.desired = this.latest;
     if (target.deckId === state.deckId && !target.failed) {
       this.send(target);
       return;
     }
+    this.navigate(target, this.latest);
+  }
+
+  private navigate(target: NativeFrameSlot, state: NativeSession): void {
     this.cancel(target);
     target.deckId = state.deckId;
     target.ready = false;
@@ -148,7 +204,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     target.token = null;
     target.mount = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     target.sentAt = performance.now();
-    target.desired = this.latest;
+    target.desired = state;
     const query = new URLSearchParams({
       clicks: String(state.clickIndex),
       embedded: 'true',
@@ -177,11 +233,23 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     if (slot.timer !== null) window.clearTimeout(slot.timer);
     slot.timer = null;
     slot.failed = true;
+    if (this.preparation?.slot === slot) {
+      if (!this.preparation.settled) {
+        this.preparation.settled = true;
+        this.preparation.finish('failed');
+      }
+      return;
+    }
     this.callbacks.onError(message);
   }
 
   send(slot: NativeFrameSlot): void {
-    if (slot.ready && slot.desired) {
+    if (
+      slot.ready &&
+      slot.desired &&
+      !slot.failed &&
+      !(this.preparation?.slot === slot && this.preparation.settled)
+    ) {
       if (slot.sendingRevision !== slot.desired.sessionRevision) {
         if (slot.timer !== null) window.clearTimeout(slot.timer);
         slot.timer = window.setTimeout(
@@ -214,7 +282,9 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       return false;
     if (!isNativeFrameMessage(event.data)) return true;
     const data = event.data;
-    if (data.nativeBridgeReady) {
+    const prepared = this.preparation?.slot === slot ? this.preparation : null;
+    const expected = prepared?.state ?? this.latest;
+    if (data.nativeBridgeReady && slot.mount !== null && !slot.failed) {
       const ready = data.nativeBridgeReady;
       if (ready.deckId !== slot.deckId || ready.mount !== slot.mount) return true;
       if (ready.protocolVersion !== 1) {
@@ -232,8 +302,10 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     if (data.nativeDiagnostic) this.callbacks.onDiagnostic(data.nativeDiagnostic, event.origin);
     if (
       data.nativeFailure &&
-      slot.desired?.sessionRevision === this.latest?.sessionRevision &&
-      (data.nativeFailure.documentToken === slot.token || data.nativeFailure.mount === slot.mount)
+      slot.desired &&
+      slot.desired.sessionRevision === expected?.sessionRevision &&
+      ((slot.token !== null && data.nativeFailure.documentToken === slot.token) ||
+        (slot.mount !== null && data.nativeFailure.mount === slot.mount))
     ) {
       this.fail(slot, data.nativeFailure.message);
     }
@@ -253,13 +325,15 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       const desired = slot.desired;
       if (
         !desired ||
+        slot.failed ||
+        prepared?.settled ||
         report.documentToken !== slot.token ||
         !report.loaded ||
         report.deckId !== desired.deckId ||
         report.page !== desired.page ||
         report.clickIndex !== desired.clickIndex ||
         report.sessionRevision !== desired.sessionRevision ||
-        report.sessionRevision !== this.latest!.sessionRevision
+        report.sessionRevision !== expected?.sessionRevision
       )
         return true;
       if (
@@ -282,26 +356,34 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       report.nativeReadyLatencyMs = performance.now() - slot.sentAt!;
       this.stats.readyLatenciesMs.push(report.nativeReadyLatencyMs);
       if (this.stats.readyLatenciesMs.length > 100) this.stats.readyLatenciesMs.shift();
-      if (slot === this.standby) {
-        const old = this.active;
-        const focused = document.activeElement === old.frame;
-        const id = old.frame.id;
-        old.frame.removeAttribute('id');
-        old.frame.classList.add('native-standby');
-        old.frame.setAttribute('aria-hidden', 'true');
-        old.frame.tabIndex = -1;
-        slot.frame.id = id;
-        slot.frame.classList.remove('native-standby');
-        slot.frame.removeAttribute('aria-hidden');
-        slot.frame.removeAttribute('tabindex');
-        this.active = slot;
-        this.standby = old;
-        this.stats.swaps++;
-        this.cancel(old);
-        if (focused && !this.preview) slot.frame.focus();
+      if (prepared) {
+        prepared.rendered = { report, origin: event.origin };
+        prepared.settled = true;
+        prepared.finish('ready');
+        return true;
       }
+      if (slot === this.standby) this.promote(slot);
       this.callbacks.onRendered(report, event.origin);
     }
     return true;
+  }
+
+  private promote(slot: NativeFrameSlot): void {
+    const old = this.active;
+    const focused = document.activeElement === old.frame;
+    const id = old.frame.id;
+    old.frame.removeAttribute('id');
+    old.frame.classList.add('native-standby');
+    old.frame.setAttribute('aria-hidden', 'true');
+    old.frame.tabIndex = -1;
+    slot.frame.id = id;
+    slot.frame.classList.remove('native-standby');
+    slot.frame.removeAttribute('aria-hidden');
+    if (!this.preview) slot.frame.removeAttribute('tabindex');
+    this.active = slot;
+    this.standby = old;
+    this.stats.swaps++;
+    this.cancel(old);
+    if (focused && !this.preview) slot.frame.focus();
   }
 };

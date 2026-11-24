@@ -104,55 +104,197 @@ page.on('request', (request) => {
   if (request.isNavigationRequest() && request.frame() !== page.mainFrame())
     navigations.push(request.url());
 });
-await page.addInitScript(
-  ({ origin, decks }) => {
-    let session = {
-      deckId: decks[0].id,
-      page: 1,
-      clickIndex: 0,
-      sessionRevision: 0,
-      blackout: false,
-      timer: { elapsedMs: 0, startedAt: null },
-    };
-    const listeners = [];
-    window.__TAURI__ = {
-      core: {
-        invoke: async (command, args) => {
-          if (command === 'snapshot') return { decks, viewerOrigin: origin, session };
-          if (command === 'transition') {
-            const action = args.input.action;
-            if (action.kind === 'selectDeck') {
-              session = { ...session, deckId: action.value, page: 1, clickIndex: 0 };
-            }
-            if (action.kind === 'next') {
-              const total = decks.find((d) => d.id === session.deckId).clickTotals[
-                session.page - 1
-              ];
-              session =
-                session.clickIndex < total
-                  ? { ...session, clickIndex: session.clickIndex + 1 }
-                  : { ...session, page: Math.min(3, session.page + 1), clickIndex: 0 };
-            }
-            session = { ...session, sessionRevision: session.sessionRevision + 1 };
-            listeners.forEach((listener) => listener({ payload: session }));
-            return session;
-          }
-          if (command === 'viewer_ready') return;
-          throw new Error(`unexpected command ${command}`);
+const presenter = await context.newPage();
+presenter.on('pageerror', (error) => console.error('presenter', error.message));
+const decks = manifest.decks.map((deck) => ({
+  id: deck.id,
+  entry: deck.entry,
+  revision: deck.revision,
+  clickTotals: [0, 2, 0],
+}));
+let session = {
+  deckId: decks[0].id,
+  revision: decks[0].revision,
+  page: 1,
+  clickIndex: 0,
+  sessionRevision: 0,
+  blackout: false,
+  timer: { elapsedMs: 0, startedAt: null },
+};
+let deckSwitch = { kind: 'idle', requestId: 0 };
+let ready = new Set();
+let switchTimeout;
+const emit = (event, payload, destinations = [presenter, page]) =>
+  Promise.all(
+    destinations.map((destination) =>
+      destination.evaluate(({ event, payload }) => window.__emitMockTauri?.(event, payload), {
+        event,
+        payload,
+      }),
+    ),
+  );
+const slideshow = {
+  revision: 1,
+  phase: 'confirmed',
+  request: { displayIndex: 0, displayName: 'Test display', fullscreen: false },
+  actual: { visible: true, fullscreen: false, displayIndex: 0, displayName: 'Test display' },
+  busy: null,
+  error: null,
+};
+
+function endSwitch(next) {
+  clearTimeout(switchTimeout);
+  deckSwitch = next;
+  return emit('deck-switch', deckSwitch);
+}
+
+async function mockInvoke(role, command, args) {
+  switch (command) {
+    case 'snapshot':
+      return {
+        decks,
+        viewerOrigin: origin,
+        session,
+        deckSwitch,
+        notesMode: 'markdown',
+        notesAvailable: true,
+        sourceOrigin: null,
+      };
+    case 'settings_get':
+      return { theme: 'light', connection: 'local', url: '', localAvailable: true };
+    case 'presenter_window_get':
+      return { platform: 'linux', fullscreen: false, maximized: false, edgeResize: true };
+    case 'slideshow_get':
+      return slideshow;
+    case 'displays':
+      return [{ index: 0, name: 'Test display', width: 1200, height: 800, x: 0, y: 0, scale: 1 }];
+    case 'catalog_page':
+      return readFile(path.join(site, 'catalog.json'), 'utf8');
+    case 'read_notes':
+      return {
+        ...args,
+        revision: 'notes-rev',
+        text: `Note for ${args.deckId} / ${args.page}`,
+        sourceChanged: false,
+      };
+    case 'viewer_ready':
+      return;
+    case 'deck_switch_request': {
+      if (role !== 'presenter') throw new Error('presenter command');
+      const deck = decks.find(({ id }) => id === args.deckId);
+      if (!deck) throw new Error('unknown deck');
+      const requestId = deckSwitch.requestId + 1;
+      const request = {
+        kind: 'pending',
+        requestId,
+        deckId: deck.id,
+        requiredRoles: ['presenter', 'audience'],
+        candidate: {
+          ...session,
+          deckId: deck.id,
+          revision: deck.revision,
+          page: 1,
+          clickIndex: 0,
+          blackout: false,
+          sessionRevision: session.sessionRevision + 1,
         },
+      };
+      deckSwitch = request;
+      ready = new Set();
+      clearTimeout(switchTimeout);
+      switchTimeout = setTimeout(() => {
+        if (deckSwitch === request)
+          void endSwitch({
+            kind: 'failed',
+            requestId,
+            deckId: deck.id,
+            error: { code: 'deck_timeout' },
+          });
+      }, 15000);
+      await emit('deck-switch', request);
+      return request;
+    }
+    case 'deck_switch_report': {
+      if (
+        deckSwitch.kind !== 'pending' ||
+        deckSwitch.requestId !== args.requestId ||
+        ready.has(role)
+      )
+        return;
+      if (args.outcome === 'failed') {
+        await endSwitch({
+          kind: 'failed',
+          requestId: args.requestId,
+          deckId: deckSwitch.deckId,
+          error: { code: 'deck_load_failed' },
+        });
+        return;
+      }
+      ready.add(role);
+      if (ready.size < 2) return;
+      session = deckSwitch.candidate;
+      const next = { kind: 'idle', requestId: deckSwitch.requestId };
+      // Match the two host events, but let the listeners run independently.
+      await Promise.all([emit('session', session), endSwitch(next)]);
+      return;
+    }
+    case 'transition': {
+      const action = args.input.action;
+      if (action.kind === 'selectDeck') throw new Error('selectDeck requires preparation');
+      if (deckSwitch.kind === 'pending') return session;
+      if (action.kind === 'next') {
+        const totals = decks.find((deck) => deck.id === session.deckId).clickTotals;
+        if (session.clickIndex < totals[session.page - 1])
+          session = { ...session, clickIndex: session.clickIndex + 1 };
+        else if (session.page < totals.length)
+          session = { ...session, page: session.page + 1, clickIndex: 0 };
+      }
+      if (action.kind === 'toggleBlackout') {
+        session = { ...session, blackout: !session.blackout };
+      }
+      session = { ...session, sessionRevision: session.sessionRevision + 1 };
+      await emit('session', session);
+      return session;
+    }
+    default:
+      throw new Error(`unexpected command ${command}`);
+  }
+}
+
+for (const [view, role] of [
+  [page, 'audience'],
+  [presenter, 'presenter'],
+]) {
+  await view.exposeFunction('__invokeMockTauri', (command, args) =>
+    mockInvoke(role, command, args),
+  );
+}
+await context.addInitScript(() => {
+  if (window !== window.top) return;
+  const listeners = new Map();
+  window.__emitMockTauri = (event, payload) => {
+    for (const listener of listeners.get(event) ?? []) listener({ payload });
+  };
+  window.__TAURI__ = {
+    core: { invoke: (command, args) => window.__invokeMockTauri(command, args) },
+    event: {
+      listen: async (event, listener) => {
+        const handlers = listeners.get(event) ?? new Set();
+        handlers.add(listener);
+        listeners.set(event, handlers);
+        return () => handlers.delete(listener);
       },
-      event: { listen: async (name, listener) => listeners.push(listener) },
-    };
-    window.__flickerSamples = [];
-    const sample = () => {
-      const frames = [...document.querySelectorAll('#viewer>iframe')];
-      if (frames.length) {
-        const active = document.getElementById('deck');
-        let visible = false;
-        try {
-          visible = [
-            ...active.contentDocument.querySelectorAll('#slide-content .slidev-page'),
-          ].some((el) => {
+    },
+  };
+  window.__flickerSamples = [];
+  const sample = () => {
+    const frames = [...document.querySelectorAll('#viewer>iframe')];
+    if (frames.length) {
+      const active = document.getElementById('deck');
+      let visible = false;
+      try {
+        visible = [...active.contentDocument.querySelectorAll('#slide-content .slidev-page')].some(
+          (el) => {
             const style = active.contentWindow.getComputedStyle(el);
             return (
               style.display !== 'none' &&
@@ -161,32 +303,50 @@ await page.addInitScript(
               !!el.textContent.trim() &&
               !el.textContent.includes('Loading slide...')
             );
-          });
-        } catch {}
-        window.__flickerSamples.push({
-          at: performance.now(),
-          blank: !visible,
-          frames: frames.length,
-        });
-      }
-      requestAnimationFrame(sample);
-    };
+          },
+        );
+      } catch {}
+      window.__flickerSamples.push({
+        at: performance.now(),
+        blank: !visible,
+        frames: frames.length,
+      });
+    }
     requestAnimationFrame(sample);
-  },
-  { origin, decks: manifest.decks.map((d) => ({ id: d.id, clickTotals: [0, 2, 0] })) },
-);
-await page.goto(`${origin}/app/index.html?role=audience`);
+  };
+  requestAnimationFrame(sample);
+});
+await Promise.all([
+  page.goto(`${origin}/app/index.html?role=audience`),
+  presenter.goto(`${origin}/app/index.html?role=presenter`),
+]);
+await presenter.waitForFunction(() => !!window.__nativePoc);
+const beginDeckSwitch = async (id) => {
+  const before = deckSwitch.requestId;
+  await presenter.evaluate((deckId) => {
+    void window.__nativePoc.action('selectDeck', deckId);
+  }, id);
+  await presenter.waitForFunction(
+    async (previous) =>
+      (await window.__nativePoc.invoke('snapshot')).deckSwitch.requestId > previous,
+    before,
+  );
+};
+const switchDeck = (id) =>
+  presenter.evaluate((deckId) => window.__nativePoc.action('selectDeck', deckId), id);
 const waitRendered = () =>
   page.waitForFunction(
     () => {
       const p = window.__nativePoc,
         s = p?.getState();
       if (!s) return false;
-      const r = p.rendered.get(
-        `${p.getOrigin()}/${s.deckId}/${s.page}?clicks=${s.clickIndex}&embedded=true`,
-      );
-      return (
-        r?.loaded && r.page === s.page && (!p.frames || r.sessionRevision === s.sessionRevision)
+      return [...p.rendered.values()].some(
+        (report) =>
+          report.loaded &&
+          report.deckId === s.deckId &&
+          report.page === s.page &&
+          report.clickIndex === s.clickIndex &&
+          report.sessionRevision === s.sessionRevision,
       );
     },
     {},
@@ -235,7 +395,7 @@ await page.evaluate(() => {
   window.__flickerSamples = [];
 });
 const start = Date.now();
-await page.evaluate(() => window.__nativePoc.action('selectDeck', 'bbb/bbb1'));
+await switchDeck('bbb/bbb1');
 await waitRendered();
 const switching = await page.evaluate(() => ({
   blankDOMFrames: window.__flickerSamples.filter((s) => s.blank).length,
@@ -252,9 +412,32 @@ results.runs[mode] = { sameDeck, switching };
     checks.push({ name, pass });
     if (!pass) throw new Error(name);
   };
+  await presenter.waitForFunction(
+    () => document.getElementById('slideshow-chip')?.dataset.phase === 'confirmed',
+  );
+  await presenter.evaluate(() => window.__nativePoc.action('toggleBlackout'));
+  await page.waitForFunction(
+    () => getComputedStyle(document.getElementById('blackout')).display !== 'none',
+  );
+  check(
+    'blackout covers only the audience slide',
+    await presenter.evaluate(
+      () =>
+        document.getElementById('viewer').dataset.blackout === 'true' &&
+        !document.getElementById('blackout-badge').hidden &&
+        getComputedStyle(document.getElementById('blackout')).display === 'none' &&
+        !!document
+          .getElementById('deck')
+          .contentDocument.querySelector('#slide-content .slidev-page'),
+    ),
+  );
+  await presenter.evaluate(() => window.__nativePoc.action('toggleBlackout'));
+  await page.waitForFunction(
+    () => getComputedStyle(document.getElementById('blackout')).display === 'none',
+  );
   delayedDeck = 'aaa/aaa2';
   const oldDeck = await page.evaluate(() => window.__nativePoc.frames.active.deckId);
-  await page.evaluate(() => window.__nativePoc.action('selectDeck', 'aaa/aaa2'));
+  await beginDeckSwitch('aaa/aaa2');
   check(
     'old frame visible while B document delayed',
     await page.evaluate((oldDeck) => window.__nativePoc.frames.active.deckId === oldDeck, oldDeck),
@@ -273,7 +456,7 @@ results.runs[mode] = { sameDeck, switching };
       blockedRevision,
     ),
   );
-  await page.evaluate(() => window.__nativePoc.action('selectDeck', 'bbb/bbb1'));
+  await switchDeck('bbb/bbb1');
   await waitRendered();
   await page.waitForTimeout(400);
   check(
@@ -294,13 +477,11 @@ results.runs[mode] = { sameDeck, switching };
   check(
     'cancelled standby failure cannot replace current status',
     await page.evaluate(
-      () => !document.getElementById('status').textContent.includes('stale fixture failure'),
+      () => !document.getElementById('status')?.textContent.includes('stale fixture failure'),
     ),
   );
-  await page.evaluate(async () => {
-    await window.__nativePoc.action('selectDeck', 'aaa/aaa2');
-    await window.__nativePoc.action('selectDeck', 'bbb/bbb2');
-  });
+  await beginDeckSwitch('aaa/aaa2');
+  await switchDeck('bbb/bbb2');
   await waitRendered();
   await page.waitForTimeout(400);
   check(
@@ -343,11 +524,12 @@ results.runs[mode] = { sameDeck, switching };
   // Force an actual unavailable document, then wait for the bounded failure.
   failedDeck = 'aaa/aaa1';
   delayedDeck = null;
-  await page.evaluate(() => window.__nativePoc.action('selectDeck', 'aaa/aaa1'));
-  await page.waitForFunction(
+  await switchDeck('aaa/aaa1');
+  await presenter.waitForFunction(
     () =>
-      document.getElementById('status').textContent === 'スライドを表示できませんでした' &&
-      /タイムアウト|runtime hook unavailable/.test(document.getElementById('status').title),
+      ['deck_load_failed', 'deck_timeout'].includes(
+        document.getElementById('status')?.dataset.errorCode,
+      ) && !document.getElementById('status')?.hasAttribute('title'),
     {},
     { timeout: 18000 },
   );
@@ -360,30 +542,41 @@ results.runs[mode] = { sameDeck, switching };
     ),
   );
   failedDeck = null;
-  await page.evaluate(() => window.__nativePoc.action('selectDeck', 'aaa/aaa1'));
+  await switchDeck('aaa/aaa1');
   await waitRendered();
   check(
     'restored document retries same failed deck successfully',
     await page.evaluate(() => window.__nativePoc.frames.active.deckId === 'aaa/aaa1'),
   );
-  await page.evaluate(() => window.__nativePoc.action('selectDeck', 'bbb/bbb2'));
+  await switchDeck('bbb/bbb2');
   await waitRendered();
+  const previousSession = await presenter.evaluate(() => window.__nativePoc.getState());
   failedModules = new Set(
     manifest.decks
       .find((d) => d.id === 'aaa/aaa2')
       .assets.filter((asset) => /\/md-[^/]+\.js$/.test(asset)),
   );
-  await page.evaluate(() => window.__nativePoc.action('selectDeck', 'aaa/aaa2'));
-  await page.waitForFunction(
+  await switchDeck('aaa/aaa2');
+  await presenter.waitForFunction(
     () =>
-      document.getElementById('status').textContent === 'スライドを表示できませんでした' &&
-      document.getElementById('status').title.includes('slide module failed to load'),
+      ['deck_load_failed', 'deck_timeout'].includes(
+        document.getElementById('status')?.dataset.errorCode,
+      ) && !document.getElementById('status')?.hasAttribute('title'),
     {},
-    { timeout: 15000 },
+    { timeout: 18000 },
   );
   check(
     'failed slide module cannot acknowledge or replace old frame',
-    await page.evaluate(() => window.__nativePoc.frames.active.deckId === 'bbb/bbb2'),
+    (await page.evaluate(() => window.__nativePoc.frames.active.deckId === 'bbb/bbb2')) &&
+      (await presenter.evaluate((before) => {
+        const actual = window.__nativePoc.getState();
+        return (
+          actual.deckId === before.deckId &&
+          actual.page === before.page &&
+          actual.sessionRevision === before.sessionRevision &&
+          document.getElementById('notes-read').textContent.includes(before.deckId)
+        );
+      }, previousSession)),
   );
   await page.evaluate(() => {
     const p = window.__nativePoc,

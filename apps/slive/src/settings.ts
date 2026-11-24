@@ -1,4 +1,33 @@
-export function mountSettings(hasDrafts: () => boolean): { open: () => boolean } {
+export async function mountAppearance(): Promise<{ apply: (theme: NativeTheme) => void }> {
+  const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+  let theme: NativeTheme = 'light';
+  let changed = false;
+  const apply = (value: NativeTheme): void => {
+    theme = value;
+    document.documentElement.dataset.theme =
+      value === 'system' ? (systemTheme.matches ? 'dark' : 'light') : value;
+    for (const button of document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.themeChoice === value));
+    }
+  };
+  systemTheme.addEventListener('change', () => apply(theme));
+  await window.__TAURI__.event.listen('appearance', ({ payload }) => {
+    changed = true;
+    apply(payload);
+  });
+  void window.__TAURI__.core
+    .invoke('settings_get')
+    .then((settings) => {
+      if (!changed) apply(settings.theme);
+    })
+    .catch(() => {});
+  return { apply };
+}
+
+export function mountSettings(options: {
+  leave: (connect: () => Promise<void>) => void;
+  applyTheme: (theme: NativeTheme) => void;
+}): { open: () => boolean } {
   const invoke = window.__TAURI__.core.invoke;
   const dialog = document.getElementById('settings-dialog') as HTMLDialogElement;
   const status = document.getElementById('settings-status')!;
@@ -7,19 +36,7 @@ export function mountSettings(hasDrafts: () => boolean): { open: () => boolean }
   const apply = document.getElementById('connection-apply') as HTMLButtonElement;
   const themes = [...document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]')];
   const radios = [...form.querySelectorAll<HTMLInputElement>('[name=connection]')];
-  const systemTheme = matchMedia('(prefers-color-scheme: dark)');
-  let theme: NativeTheme = 'light';
   let busy = false;
-  const appearance = (value: NativeTheme): void => {
-    theme = value;
-    document.documentElement.dataset.theme =
-      value === 'system' ? (systemTheme.matches ? 'dark' : 'light') : value;
-    themes.forEach((button) =>
-      button.setAttribute('aria-pressed', String(button.dataset.themeChoice === value)),
-    );
-  };
-  systemTheme.addEventListener('change', () => appearance(theme));
-  void window.__TAURI__.event.listen('appearance', (event) => appearance(event.payload));
   const connection = (): 'local' | 'web' =>
     radios.find((radio) => radio.checked)?.value === 'local' ? 'local' : 'web';
   const drawConnection = (): void => {
@@ -30,7 +47,7 @@ export function mountSettings(hasDrafts: () => boolean): { open: () => boolean }
       document.getElementById(id)!.hidden = !web;
   };
   const populate = (settings: NativePreferences): void => {
-    appearance(settings.theme);
+    options.applyTheme(settings.theme);
     url.value = settings.url;
     radios.forEach((radio) => {
       radio.checked = radio.value === settings.connection;
@@ -72,7 +89,7 @@ export function mountSettings(hasDrafts: () => boolean): { open: () => boolean }
       status.textContent = '';
       try {
         await invoke('settings_theme', { theme: choice });
-        appearance(choice);
+        options.applyTheme(choice);
       } catch {
         status.textContent = '外観を保存できませんでした';
       } finally {
@@ -82,40 +99,40 @@ export function mountSettings(hasDrafts: () => boolean): { open: () => boolean }
       }
     };
   });
-  form.onsubmit = async (event) => {
+  form.onsubmit = (event) => {
     event.preventDefault();
     if (busy) return;
-    if (hasDrafts()) {
-      status.textContent = '未保存のノートがあります。保存してから接続先を変更してください。';
-      return;
-    }
-    busy = true;
-    apply.disabled = true;
-    radios.forEach((radio) => {
-      radio.disabled = true;
-    });
-    url.readOnly = true;
-    status.textContent = '接続先を確認中…';
-    try {
-      await invoke('settings_connect', { connection: connection(), url: url.value.trim() });
-      status.textContent = '再起動しています…';
-      await invoke('settings_restart');
-    } catch (error) {
-      status.textContent = String(error);
-    } finally {
-      busy = false;
-      apply.disabled = false;
-      url.readOnly = false;
-      // Keep the entered URL after a failed request.
+    const requested = { connection: connection(), url: url.value.trim() };
+    options.leave(async () => {
+      busy = true;
+      apply.disabled = true;
+      radios.forEach((radio) => {
+        radio.disabled = true;
+      });
+      url.readOnly = true;
+      status.textContent = '接続先を確認中…';
       try {
-        const current = await invoke('settings_get');
-        radios.forEach((radio) => {
-          radio.disabled = radio.value === 'local' && !current.localAvailable;
-        });
-      } catch {
-        /* The error above remains visible. */
+        await invoke('settings_connect', requested);
+        status.textContent = '再起動しています…';
+        await invoke('settings_restart');
+      } catch (error) {
+        console.error('settings connection', error);
+        status.textContent = '接続先を変更できませんでした';
+      } finally {
+        busy = false;
+        apply.disabled = false;
+        url.readOnly = false;
+        // Keep the entered URL after a failed request.
+        try {
+          const current = await invoke('settings_get');
+          radios.forEach((radio) => {
+            radio.disabled = radio.value === 'local' && !current.localAvailable;
+          });
+        } catch {
+          /* The error above remains visible. */
+        }
       }
-    }
+    });
   };
   return { open: () => dialog.open };
 }

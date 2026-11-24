@@ -48,7 +48,7 @@ try {
       : route.abort(),
   );
   await page.goto(origin);
-  await page.locator('.deck-card').click();
+  await page.locator('a.deck-card').click();
   await page.locator('.slidev-page[data-slidev-no="1"]').waitFor({ state: 'visible' });
   await page
     .locator('.slidev-page[data-slidev-no="1"]')
@@ -92,8 +92,10 @@ try {
   await section.waitFor({ state: 'visible' });
   await section.getByRole('heading', { name: 'Ready to present', exact: true }).waitFor();
   check('section layout renders', (await section.innerText()).includes('Ready to present'));
-  await page.locator('.slide-library-home').click();
-  await page.locator('.deck-card').waitFor();
+  assert.equal(await page.locator('.slide-library-home').count(), 1);
+  assert.equal(await page.locator('.watabegg-back-link').count(), 0);
+  await page.locator('nav > div > [data-slidock-home-link]:first-child').click();
+  await page.locator('a.deck-card').waitFor();
   check('returns to Hub', new URL(page.url()).pathname === '/');
   check('no browser errors or external requests', errors.length === 0);
   const result = { status: 'passed', theme: manifest.decks[0].theme, checks, errors };

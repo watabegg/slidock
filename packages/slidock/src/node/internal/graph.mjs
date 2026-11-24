@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
 import { injectHomeConfig, injectSiteBase } from './home-config.mjs';
+import { injectSlideNavigationConfig } from './slide-navigation-config.mjs';
 import { normalizeBasePath, withBasePath } from './base-path.mjs';
 import {
   createFrontendEntryPlugin,
@@ -23,6 +24,7 @@ import { loadSlidevParser, resolveRuntime } from '@slidock/slidev-adapter/runtim
 import { nativePlayerManifest } from '@slidock/slidev-adapter/native-manifest';
 import { makeNativeUnsupportedForSubpath } from './native-base-path.mjs';
 import {
+  patchNavControls,
   patchSlidevHtmlEntry,
   patchSlidevImageImports,
   patchStaticRuntimeModule,
@@ -45,6 +47,7 @@ export async function buildGraph(job) {
   const {
     cliRequire,
     cliVersion,
+    clientVersion,
     api: { resolveOptions, ViteSlidevPlugin },
   } = await resolveRuntime(dependencyRoot);
   const { build } = await import(pathToFileURL(cliRequire.resolve('vite')));
@@ -52,7 +55,7 @@ export async function buildGraph(job) {
   const themePackage = JSON.parse(await readFile(join(theme, 'package.json'), 'utf8'));
   const publicTheme = `${themePackage.name}@${themePackage.version}`;
   const assetBase = groupJob?.assetBase || basePath;
-  const homeHref = job.navigation?.homeHref ?? basePath;
+  const homeLink = join(frontendRoot, 'SlideHomeLink.vue');
   const ids = discovered.map((deck) => deck.id);
   const started = performance.now();
   const decks = [];
@@ -73,17 +76,6 @@ export async function buildGraph(job) {
     if (groupJob && stableJson(compileContract(options)) !== stableJson(groupJob.compile))
       throw new Error(`Deck ${id} no longer matches its probed compile/setup compatibility group`);
     const frontmatter = publicFrontmatter(options.data.headmatter);
-    const themeConfig = options.data.config.themeConfig || {};
-    options.data.config.themeConfig = {
-      ...themeConfig,
-      watabegg: {
-        ...themeConfig.watabegg,
-        navigation: {
-          href: homeHref,
-          label: job.navigation?.homeLabel ?? 'ホームへ戻る',
-        },
-      },
-    };
     for (const slide of options.data.slides) stripPrivateSlideData(slide);
     // Upstream persists generated import-glob modules below userRoot. Keep
     // Keep generated loader modules in this job's work directory, away from sources.
@@ -175,16 +167,12 @@ ${
   globalThis.__slidevLabData = { configs: configs.default, slides: selected.slides };
   window.__slidevLab = { deckId, runtimeVersion: ${JSON.stringify(cliVersion)}, theme: ${JSON.stringify(publicTheme)} };
   await import('@slidev/client/main.ts');
-  const { mountNavigation } = await import(${JSON.stringify(join(frontendRoot, 'navigation.ts'))});
-  mountNavigation(${JSON.stringify(job.navigation ?? {})});
 }
 if (deckId) boot().catch(showStartupError);
 else {`
     : `if (deckId) {
   window.__slidevLab = { deckId, runtimeVersion: ${JSON.stringify(cliVersion)}, theme: ${JSON.stringify(publicTheme)} };
   await import('@slidev/client/main.ts');
-  const { mountNavigation } = await import(${JSON.stringify(join(frontendRoot, 'navigation.ts'))});
-  mountNavigation(${JSON.stringify(job.navigation ?? {})});
 } else {`
 }
   document.title = 'Slidock';
@@ -226,7 +214,11 @@ else {`
     transform: {
       order: 'pre',
       handler(code, id) {
-        return patchStaticRuntimeModule({ code, id, clientRoot: base.options.clientRoot });
+        const clientRoot = base.options.clientRoot;
+        return (
+          patchNavControls({ code, id, clientRoot, clientVersion, homeLink }) ??
+          patchStaticRuntimeModule({ code, id, clientRoot })
+        );
       },
     },
   };
@@ -428,7 +420,10 @@ else {`
   );
   await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   await writeFile(join(outDir, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n');
-  const homeHtml = injectSiteBase(await readFile(join(outDir, 'index.html'), 'utf8'), basePath);
+  const homeHtml = injectSlideNavigationConfig(
+    injectSiteBase(await readFile(join(outDir, 'index.html'), 'utf8'), basePath),
+    job.navigation,
+  );
   await writeFile(join(outDir, 'index.html'), homeHtml);
   await writeFile(join(outDir, '404.html'), homeHtml);
   if (!groupJob && job.home !== undefined) {

@@ -91,9 +91,9 @@ try {
   const homeSocketUrls = [];
   page.on('websocket', (socket) => homeSocketUrls.push(socket.url()));
   await page.goto(siteUrl);
-  await page.locator('.deck-card').first().waitFor();
+  await page.locator('a.deck-card').first().waitFor();
   assert.equal(await page.locator('meta[name="slidock-base"]').getAttribute('content'), '/slides/');
-  assert.equal(await page.locator('.deck-card').count(), 2);
+  assert.equal(await page.locator('a.deck-card').count(), 2);
   await until(
     () => requests.some((url) => new URL(url).pathname === '/slides/catalog.json'),
     'default home catalog request under mount',
@@ -184,7 +184,10 @@ try {
   );
   await until(() => hmrConnected, 'Slidev HMR websocket');
   assert.match(new URL(hmrUrl).pathname, /^\/slides\/Default\//u);
-  assert.equal(await slide.locator('.slide-library-home').getAttribute('href'), '/slides/');
+  assert.equal(
+    await slide.locator('nav > div > [data-slidock-home-link]:first-child').getAttribute('href'),
+    '/slides/',
+  );
   assert.match(
     await fetch(new URL('/slides/Default/2', server.url)).then((response) => response.text()),
     /meta name="slidock-base" content="\/slides\/"/u,
@@ -193,7 +196,12 @@ try {
   await encodedSlide.addInitScript(() => localStorage.setItem('slidev-wake-lock', 'false'));
   await encodedSlide.goto(new URL('/slides/Apple%20Basic/demo/2', server.url).href);
   await encodedSlide.getByRole('heading', { name: 'Encoded deep link', exact: true }).waitFor();
-  assert.equal(await encodedSlide.locator('.slide-library-home').getAttribute('href'), '/slides/');
+  assert.equal(
+    await encodedSlide
+      .locator('nav > div > [data-slidock-home-link]:first-child')
+      .getAttribute('href'),
+    '/slides/',
+  );
   await encodedSlide.close();
   await slide.evaluate(() => {
     window.slideHmrSentinel = 'kept';
@@ -214,9 +222,9 @@ try {
   );
 
   await rm(homePagePath);
-  await page.locator('.deck-card').first().waitFor();
+  await page.locator('a.deck-card').first().waitFor();
   await page.locator('#custom-label').waitFor({ state: 'detached' });
-  const restoredDeckCount = await page.locator('.deck-card').count();
+  const restoredDeckCount = await page.locator('a.deck-card').count();
   if (restoredDeckCount !== 2) {
     console.error('Home after deleting pages/index.vue', {
       url: page.url(),

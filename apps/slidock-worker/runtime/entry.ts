@@ -1,4 +1,3 @@
-import { mountNavigation } from '@slidock/slidock/frontend';
 import { createSlideRoutes } from './routes';
 import { showCatalog } from './catalog';
 import { deckBase, deckId } from '/@lab/selection';
@@ -97,7 +96,6 @@ async function boot() {
     );
 
   pinRevision(manifest.revision);
-  mountNavigation();
   window.__slidevLab = { runtimeVersion: manifest.runtimeVersion, theme: manifest.theme };
   window.__slidevLabData = {
     configs: mergeConfig(manifest),

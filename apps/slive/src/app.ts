@@ -1,288 +1,548 @@
-import { mountSettings } from './settings';
+import { mountAppearance, mountSettings } from './settings';
 import { mountLibrary } from './library';
-import { installIcons, setIcon } from './icons';
+import { acceptsSwitch, initialDeckSwitch, nextPreview } from './deck-switch';
+import { initialSlideshow, slideshowActions } from './slideshow';
+import { initialWindowState, resizeEdge } from './window-state';
+import { LeaveGuard } from './leave-guard';
+import { NoteDrafts } from './note-drafts';
+import type {
+  DeckSwitch,
+  LibraryViewModel,
+  NextPreview,
+  PresenterViewModel,
+  SlideshowState,
+  UiError,
+  UiErrorCode,
+} from './contract';
 
-type NativeAppElementMap = {
-  blackout: HTMLDivElement;
-  status: HTMLDivElement;
-  page: HTMLSpanElement;
-  'next-preview': HTMLIFrameElement;
-  'next-heading': HTMLDivElement;
-  'home-button': HTMLButtonElement;
-  library: HTMLElement;
-  'deck-title': HTMLHeadingElement;
-  'preview-container': HTMLDivElement;
-  notes: HTMLTextAreaElement;
-  save: HTMLButtonElement;
-  'note-status': HTMLSpanElement;
-  displays: HTMLSelectElement;
-  'display-status': HTMLParagraphElement;
-  'note-size': HTMLInputElement;
-  swap: HTMLButtonElement;
-  'apply-display': HTMLButtonElement;
-  fullscreen: HTMLInputElement;
-  timer: HTMLSpanElement;
-  deck: HTMLIFrameElement;
+type Views = {
+  mountPresenterView(): void;
+  renderPresenter(vm: PresenterViewModel): void;
+  renderTime(elapsedText: string, clockText: string): void;
+  renderLibrary(vm: LibraryViewModel): void;
 };
 
-(async () => {
-  const role = new URLSearchParams(location.search).get('role')!;
-  document.body.classList.add(String(role));
-  installIcons();
-  const invoke = window.__TAURI__.core.invoke;
-  const listen = window.__TAURI__.event.listen;
-  const el = <Id extends keyof NativeAppElementMap>(id: Id): NativeAppElementMap[Id] =>
-    document.getElementById(id) as NativeAppElementMap[Id];
-  let viewerOrigin = 'deck://localhost';
-  let state: NativeSession | undefined;
-  let registry: NativeDeck[] | undefined;
+const codes: ReadonlySet<string> = new Set<UiErrorCode>([
+  'forbidden',
+  'invalid_request',
+  'busy',
+  'unavailable',
+  'note_missing',
+  'note_read_failed',
+  'note_invalid',
+  'note_save_failed',
+  'note_conflict',
+  'note_metadata_failed',
+  'deck_load_failed',
+  'deck_timeout',
+  'display_failed',
+  'window_failed',
+]);
+
+function uiError(cause: unknown): UiError {
+  if (
+    cause &&
+    typeof cause === 'object' &&
+    'code' in cause &&
+    typeof cause.code === 'string' &&
+    codes.has(cause.code)
+  )
+    return { code: cause.code as UiErrorCode };
+  console.error('Slive operation', cause);
+  return { code: 'unavailable' };
+}
+
+export async function mountApp(views: Views): Promise<void> {
+  const role =
+    new URLSearchParams(location.search).get('role') === 'audience' ? 'audience' : 'presenter';
+  const presenter = role === 'presenter';
+  document.body.classList.add(role);
+  let homeOpen = presenter;
+  document.body.classList.toggle('library-open', homeOpen);
+
+  const { invoke } = window.__TAURI__.core;
+  const { listen } = window.__TAURI__.event;
+  const rendered = new Map<string, NativeRenderedReport>();
+  const el = <T extends HTMLElement = HTMLElement>(id: string) =>
+    document.getElementById(id) as T | null;
+  let state: NativeSession;
+  let switchState = initialDeckSwitch;
+  let dismissedSwitch: number | null = null;
   let sequence = Date.now() * 1000;
-  let noteView: NativeNoteView | undefined;
-  let notesDirty = false;
-  let frames: NativeFrameControllerInstance | undefined;
-  let previewFrames: NativeFrameControllerInstance | undefined;
-  let notesAvailable = true;
+  let opened = false;
+  let alert: UiError | null = null;
+  let slideshow = initialSlideshow;
+  let windowState = initialWindowState;
+  let windowEventCount = 0;
+  let displays: NativeDisplay[] = [];
+  let previewRevision = -1;
+  let previewDeck = '';
+  let preview: NextPreview = { kind: 'end' };
+  let library: ReturnType<typeof mountLibrary> | undefined;
+  let settings: ReturnType<typeof mountSettings> | undefined;
+  let frames: NativeFrameControllerInstance;
+  let nextFrames: NativeFrameControllerInstance | undefined;
+  let notes: NoteDrafts | undefined;
+  let leave: LeaveGuard | undefined;
+  let registry: NativeDeck[] = [];
   let notesMode: 'markdown' | 'sidecar' = 'markdown';
-  let homeOpen = role === 'presenter';
-  const titles = new Map<string, string>();
-  const settings = mountSettings(() => notesDirty || drafts.size > 0);
+  let initialized = false;
+  let closeRequested = false;
+  const deckWaiters = new Set<() => void>();
+  const deckFor = (deckId: string) => registry.find((deck) => deck.id === deckId);
+  const title = (id: string) => library?.title(id) ?? id;
+  const isReady = () => !!state && !!notes && !!leave;
+
+  function draw(): void {
+    if (!presenter || !isReady()) return;
+    const currentSwitch = switchState;
+    const pending = currentSwitch.kind === 'pending';
+    const totals = deckFor(state.deckId)?.clickTotals ?? [];
+    const clickTotal = totals[state.page - 1] ?? 0;
+    const note = notes!.state;
+    const can = slideshowActions(slideshow, opened, pending, displays.length);
+    library?.update(opened ? state.deckId : null, pending ? currentSwitch.deckId : null);
+    views.renderPresenter({
+      screen: homeOpen ? 'library' : 'presenter',
+      window: windowState,
+      deck: opened ? { id: state.deckId, title: title(state.deckId) } : null,
+      switching: pending
+        ? { kind: 'pending', targetTitle: title(currentSwitch.deckId) }
+        : currentSwitch.kind === 'failed' && currentSwitch.requestId !== dismissedSwitch
+          ? { kind: 'failed', targetTitle: title(currentSwitch.deckId), error: currentSwitch.error }
+          : { kind: 'idle' },
+      alert,
+      page: state.page,
+      pages: totals.length,
+      clickIndex: state.clickIndex,
+      clickTotal,
+      next: preview,
+      timerRunning: state.timer.startedAt !== null,
+      blackout: slideshow.actual.visible === true && state.blackout,
+      slideshow,
+      displays,
+      can: {
+        ...can,
+        previous: opened && !pending && (state.page > 1 || state.clickIndex > 0),
+        next: opened && !pending && (state.page < totals.length || state.clickIndex < clickTotal),
+        timer: opened && !pending,
+        editNote: note.kind === 'read' && !pending,
+      },
+      note,
+      drafts: notes!.summaries(state.deckId, state.page),
+      leave: leave!.state,
+      notesMode,
+    });
+  }
+
+  function fail(cause: unknown): void {
+    alert = uiError(cause);
+    draw();
+  }
+
+  function syncPreview(): void {
+    if (!presenter || homeOpen || !opened) return;
+    const next = nextPreview(state, deckFor(state.deckId)?.clickTotals ?? []);
+    if (
+      previewDeck === state.deckId &&
+      preview.kind === next.kind &&
+      (next.kind === 'end' ||
+        (preview.kind !== 'end' &&
+          preview.page === next.page &&
+          preview.clickIndex === next.clickIndex))
+    )
+      return;
+    preview = next;
+    previewDeck = state.deckId;
+    previewRevision = state.sessionRevision;
+    if (preview.kind !== 'end')
+      nextFrames?.update({ ...state, page: preview.page, clickIndex: preview.clickIndex });
+  }
+
+  function renderTime(): void {
+    if (!presenter || !state) return;
+    const now = new Date();
+    const pad = (number: number) => String(number).padStart(2, '0');
+    const elapsed =
+      state.timer.elapsedMs +
+      (state.timer.startedAt === null ? 0 : Math.max(0, now.getTime() - state.timer.startedAt));
+    const seconds = Math.floor(elapsed / 1000);
+    views.renderTime(
+      `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`,
+      `${pad(now.getHours())}:${pad(now.getMinutes())}`,
+    );
+  }
+
+  function matchesCandidate(
+    next: NativeSession,
+    pending: Extract<DeckSwitch, { kind: 'pending' }>,
+  ): boolean {
+    const candidate = pending.candidate;
+    return (
+      next.sessionRevision === candidate.sessionRevision &&
+      next.deckId === candidate.deckId &&
+      next.revision === candidate.revision &&
+      next.page === candidate.page &&
+      next.clickIndex === candidate.clickIndex &&
+      next.blackout === candidate.blackout &&
+      next.timer.elapsedMs === candidate.timer.elapsedMs &&
+      next.timer.startedAt === candidate.timer.startedAt
+    );
+  }
+
   function showHome(open: boolean): void {
     homeOpen = open;
     document.body.classList.toggle('library-open', open);
-    el('library').hidden = !open;
-    el('home-button').hidden = open;
-    document.getElementById('display-settings')?.removeAttribute('open');
-    el('deck-title').textContent = open ? '' : titles.get(state!.deckId) || state!.deckId;
-    if (!open && state) {
-      frames?.update(state);
-      if (state.page < deckFor(state.deckId).clickTotals.length)
-        previewFrames?.update({ ...state, page: state.page + 1, clickIndex: 0 });
-    }
-  }
-  function showError(element: HTMLElement, message: string, error: unknown): void {
-    element.textContent = message;
-    element.title = String(error);
-  }
-  const rendered = new Map<string, NativeRenderedReport>();
-  const drafts = new Map<string, NativeDraft>();
-  const noteKey = (id: string, page: number): string => `${id}:${page}`;
-  const editing = (target: EventTarget | null): boolean =>
-    target instanceof Element &&
-    !!target.closest('input,textarea,select,[contenteditable=true],[contenteditable=""]');
-
-  async function action(kind: NativeActionKind, value?: string): Promise<void> {
-    if (notesDirty && ['next', 'previous', 'selectDeck'].includes(kind)) {
-      el('note-status').textContent = 'ノートを保存してください';
-      el('save').focus();
-      return;
-    }
-    try {
-      const actionValue: NativeAction = kind === 'selectDeck' ? { kind, value: value! } : { kind };
-      const next = await invoke('transition', {
-        input: { source: role, sequence: ++sequence, editing: false, action: actionValue },
-      });
-      el('status').textContent = '';
-      await render(next);
-      if (kind === 'selectDeck' && role === 'presenter') {
-        showHome(false);
-        el('home-button').focus();
-      }
-    } catch (error) {
-      showError(el('status'), '操作できませんでした。もう一度お試しください。', error);
-    }
+    const popover = el('slideshow-popover');
+    if (popover?.hidden === false) el<HTMLButtonElement>('slideshow-chip')?.click();
+    draw();
+    if (open) library?.focus(opened ? state.deckId : null);
+    else el('home-button')?.focus();
   }
 
-  function deckFor(deckId: string): NativeDeck {
-    return registry!.find((deck) => deck.id === deckId)!;
-  }
-
-  async function render(next: NativeSession): Promise<void> {
-    if (state && next.sessionRevision < state.sessionRevision) return;
-    const previous = state;
-    if (
-      previous &&
-      notesDirty &&
-      noteView &&
-      (previous.deckId !== next.deckId || previous.page !== next.page)
-    ) {
-      drafts.set(noteKey(previous.deckId, previous.page), {
-        text: el('notes').value,
-        view: { ...noteView },
-      });
-    }
+  function applySession(next: NativeSession): void {
+    if (state && next.sessionRevision <= state.sessionRevision) return;
+    const pending = switchState.kind === 'pending' ? switchState : null;
+    const committed = pending !== null && matchesCandidate(next, pending);
+    const changedPosition = !state || next.deckId !== state.deckId || next.page !== state.page;
     state = next;
-    if (!homeOpen) frames!.update(state);
-    el('blackout').style.display = state.blackout ? 'block' : 'none';
-    if (!homeOpen) el('deck-title').textContent = titles.get(state.deckId) || state.deckId;
-    const blackoutButton = document.querySelector<HTMLButtonElement>(
-      '[data-action=toggleBlackout]',
-    )!;
-    blackoutButton.setAttribute('aria-pressed', String(state.blackout));
-    const timerButton = document.querySelector<HTMLButtonElement>('[data-action=toggleTimer]')!;
-    const running = state.timer.startedAt !== null;
-    setIcon(timerButton, running ? 'pause' : 'play');
-    timerButton.title = running ? 'タイマーを一時停止' : 'タイマー開始';
-    timerButton.setAttribute('aria-label', timerButton.title);
-    el('page').textContent = `${state.page} / ${deckFor(state.deckId).clickTotals.length}`;
-    if (role === 'presenter') {
-      const pages = deckFor(state.deckId).clickTotals.length;
-      el('preview-container').hidden = state.page >= pages;
-      el('next-heading').textContent = state.page >= pages ? '最後のスライド' : '次のスライド';
-      if (!homeOpen && state.page < pages)
-        previewFrames!.update({ ...state, page: state.page + 1, clickIndex: 0 });
+    if (committed) {
+      opened = true;
+      alert = null;
     }
+    if (opened || !presenter) frames.update(state);
+    const blackout = el('blackout');
+    if (blackout) {
+      blackout.hidden = presenter || !state.blackout;
+      blackout.style.display = blackout.hidden ? 'none' : 'block';
+    }
+    if (presenter) {
+      if (committed) showHome(false);
+      if (opened && (committed || changedPosition))
+        void notes?.show(state.deckId, state.page, committed);
+      syncPreview();
+    }
+    draw();
+    renderTime();
+    for (const waiter of deckWaiters) waiter();
+  }
+
+  async function applySwitch(next: DeckSwitch): Promise<void> {
+    if (!acceptsSwitch(switchState, next)) return;
+    const previous = switchState;
+    if (next.kind === 'idle' && previous.kind === 'pending' && !matchesCandidate(state, previous)) {
+      // The committed session and its terminal event travel on separate subscriptions.
+      const snapshot = await invoke('snapshot');
+      if (switchState !== previous) return;
+      applySession(snapshot.session);
+      if (snapshot.deckSwitch.requestId > next.requestId) {
+        await applySwitch(snapshot.deckSwitch);
+        return;
+      }
+    }
+    if (!acceptsSwitch(switchState, next)) return;
+    switchState = next;
+    frames.discardPreparation();
+    draw();
+    for (const waiter of deckWaiters) waiter();
     if (
-      role !== 'presenter' ||
-      (previous && previous.page === state.page && previous.deckId === state.deckId)
+      next.kind !== 'pending' ||
+      !next.requiredRoles.includes(role) ||
+      matchesCandidate(state, next)
     )
       return;
-    noteView = undefined;
-    notesDirty = false;
-    el('notes').value = '';
-    el('notes').placeholder = '読み込み中…';
-    el('notes').title = '';
-    el('note-status').textContent = '';
-    el('note-status').title = '';
-    el('notes').disabled = true;
-    el('save').disabled = true;
-    if (!notesAvailable) {
-      el('notes').placeholder = 'この資料ではノートを使えません';
-      return;
-    }
-    const deckId = state.deckId;
-    const page = state.page;
+    const outcome = await frames.prepare(next.candidate);
+    if (switchState !== next || outcome === 'cancelled') return;
+    await invoke('deck_switch_report', { requestId: next.requestId, outcome });
+  }
+
+  function waitForSwitch(id: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const check = () => {
+        if (
+          switchState.requestId >= id &&
+          (switchState.requestId > id || switchState.kind !== 'pending')
+        ) {
+          deckWaiters.delete(check);
+          resolve();
+        }
+      };
+      deckWaiters.add(check);
+      check();
+    });
+  }
+
+  async function openDeck(deckId: string): Promise<void> {
+    if (!presenter || !leave) return;
+    let request: DeckSwitch | undefined;
+    await leave.request('switch-deck', state.deckId, async () => {
+      alert = null;
+      request = await invoke('deck_switch_request', { deckId });
+      void applySwitch(request).catch(fail);
+    });
+    if (request) await waitForSwitch(request.requestId);
+  }
+
+  async function action(kind: NativeActionKind, value?: string): Promise<void> {
     try {
-      const view = await invoke('read_notes', { deckId, page });
-      if (!state || state.deckId !== deckId || state.page !== page) return;
-      const draft = drafts.get(noteKey(deckId, page));
-      noteView = draft?.view || view;
-      el('notes').value = draft?.text ?? view.text;
-      el('notes').disabled = false;
-      el('notes').placeholder = 'ノートを書く';
-      notesDirty = !!draft;
-      el('save').disabled = !draft;
-      el('note-status').textContent = draft
-        ? '未保存'
-        : drafts.size
-          ? `未保存のノート ${drafts.size} 件`
-          : view.sourceChanged
-            ? '資料が更新されました。ノートを確認してください'
-            : '';
-      el('save').title =
-        notesMode === 'sidecar'
-          ? 'ノートをこの端末に保存（公開されません）'
-          : 'ノートを資料ファイルに保存';
-    } catch (error) {
-      if (!state || state.deckId !== deckId || state.page !== page) return;
-      if (String(error).includes('no existing notes comment')) {
-        el('notes').placeholder = 'このページにはノートがありません';
-        el('notes').title = '資料のこのページにノートを追加すると、ここで編集できます';
-      } else {
-        el('notes').placeholder = 'ノートを読み込めませんでした';
-        showError(el('note-status'), '資料を開き直してください', error);
+      if (kind === 'selectDeck') {
+        if (value) await openDeck(value);
+        return;
       }
+      if (switchState.kind === 'pending') return;
+      if (kind === 'toggleBlackout' && presenter && slideshow.actual.visible !== true) return;
+      const session = await invoke('transition', {
+        input: { source: role, sequence: ++sequence, editing: false, action: { kind } },
+      });
+      alert = null;
+      applySession(session);
+      draw();
+    } catch (cause) {
+      fail(cause);
     }
   }
 
-  function exitAudienceFullscreen(): void {
-    if (role === 'audience') invoke('audience_exit_fullscreen').catch(console.error);
+  function setSlideshow(next: SlideshowState): void {
+    if (next.revision < slideshow.revision) return;
+    const changed = next.revision !== slideshow.revision;
+    slideshow = next;
+    if (leave?.state)
+      leave.state.slideshowContinues =
+        leave.state.intent === 'library' && next.actual.visible === true;
+    draw();
+    if (changed) void refreshDisplays();
   }
 
+  let displaysRequest = 0;
+  async function refreshDisplays(): Promise<void> {
+    const request = ++displaysRequest;
+    try {
+      const next = await invoke('displays');
+      if (request !== displaysRequest) return;
+      displays = next;
+      draw();
+    } catch (cause) {
+      if (request === displaysRequest) fail(cause);
+    }
+  }
+
+  async function slideshowCommand(command: 'apply' | 'swap' | 'end'): Promise<void> {
+    const can = slideshowActions(
+      slideshow,
+      opened,
+      switchState.kind === 'pending',
+      displays.length,
+    );
+    if (command === 'apply' && can.startSlideshow) {
+      const display = el<HTMLSelectElement>('displays')?.value;
+      setSlideshow(
+        await invoke('slideshow_apply', {
+          displayIndex: display ? Number(display) : null,
+          fullscreen: el<HTMLInputElement>('fullscreen')?.checked ?? false,
+        }),
+      );
+    } else if (command === 'swap' && can.swapSlideshow) {
+      setSlideshow(await invoke('slideshow_swap'));
+    } else if (command === 'end' && can.endSlideshow) {
+      setSlideshow(await invoke('slideshow_end'));
+    }
+  }
+
+  function requestLeave(intent: 'library' | 'connect' | 'close', run: () => Promise<void>): void {
+    if (state) void leave?.request(intent, state.deckId, run).catch(fail);
+  }
+
+  function returnToLibrary(): void {
+    if (!homeOpen) requestLeave('library', async () => showHome(true));
+  }
+
+  function exitFullscreen(): void {
+    if (!presenter) void invoke('audience_exit_fullscreen').catch(fail);
+  }
+
+  function shortcutsBlocked(): boolean {
+    const popover = el('slideshow-popover');
+    return (
+      !!settings?.open() ||
+      !!leave?.state ||
+      popover?.hidden === false ||
+      !!document.querySelector('#stage-splitter[data-dragging],#stage-splitter:active')
+    );
+  }
+
+  const eventSession: NativeSession[] = [];
+  const eventSwitch: DeckSwitch[] = [];
+  const subscriptions = [
+    listen('session', ({ payload }) => {
+      if (initialized) applySession(payload);
+      else eventSession.push(payload);
+    }),
+    listen('deck-switch', ({ payload }) => {
+      if (initialized) void applySwitch(payload).catch(fail);
+      else eventSwitch.push(payload);
+    }),
+  ];
+  if (presenter) {
+    subscriptions.push(
+      listen('slideshow-state', ({ payload }) => setSlideshow(payload)),
+      listen('presenter-window-state', ({ payload }) => {
+        windowEventCount++;
+        windowState = payload;
+        draw();
+      }),
+      listen('presenter-close-requested', () => {
+        if (initialized) requestLeave('close', () => invoke('app_exit'));
+        else closeRequested = true;
+      }),
+    );
+    views.mountPresenterView();
+  }
+  const appearance = await mountAppearance();
+  await Promise.all(subscriptions);
   const initial = await invoke('snapshot');
+  const viewerOrigin = initial.viewerOrigin;
   registry = initial.decks;
-  viewerOrigin = initial.viewerOrigin;
-  notesAvailable = initial.notesAvailable !== false;
-  notesMode = initial.notesMode || 'markdown';
-  frames = new window.NativeFrameController(el('deck'), {
+  notesMode = initial.notesMode;
+  const frame = el<HTMLIFrameElement>('deck')!;
+  frames = new window.NativeFrameController(frame, {
     origin: viewerOrigin,
     decks: registry,
-    onEscape: exitAudienceFullscreen,
+    onEscape: exitFullscreen,
     onInput: (kind) => {
-      if (!settings.open()) void action(kind);
+      if (!homeOpen && !shortcutsBlocked()) void action(kind);
     },
     onRendered: (report, origin) => {
       rendered.set(report.url, report);
-      invoke('viewer_ready', { report: { ...report, origin } }).catch(console.error);
+      void invoke('viewer_ready', { report: { ...report, origin } }).catch(console.error);
     },
     onDiagnostic: (diagnostic, origin) =>
-      invoke('viewer_ready', { report: { diagnostic, origin } }).catch(console.error),
-    onError: (error) => {
-      if (!homeOpen) showError(el('status'), 'スライドを表示できませんでした', error);
+      void invoke('viewer_ready', { report: { diagnostic, origin } }).catch(console.error),
+    onError: (cause) => {
+      console.error('Slive frame', cause);
+      alert = { code: 'deck_load_failed' };
+      draw();
     },
   });
-  if (role === 'presenter') {
-    previewFrames = new window.NativeFrameController(el('next-preview'), {
-      origin: viewerOrigin,
-      decks: registry,
-      onError: (error) => {
-        if (!homeOpen) showError(el('next-heading'), '次のスライドを読み込めませんでした', error);
+  if (presenter) {
+    notes = new NoteDrafts(
+      {
+        read: (deckId, page) => invoke('read_notes', { deckId, page }),
+        save: (args) => invoke('save_notes', args),
+        error: uiError,
+        changed: draw,
       },
-    });
-  }
-  // Register before the first src assignment: cached documents can be ready fast.
-  window.addEventListener('message', (event: MessageEvent<unknown>) => {
-    if (!frames!.message(event)) previewFrames?.message(event);
-  });
-  await listen('session', (event) => render(event.payload));
-  await render(initial.session);
-  showHome(homeOpen);
-  if (role === 'presenter') {
-    mountLibrary({
-      origin: viewerOrigin,
-      decks: registry,
-      open: (id) => action('selectDeck', id),
-      title: (id, title) => {
-        titles.set(id, title);
-        if (!homeOpen && state?.deckId === id) el('deck-title').textContent = title;
-      },
-    });
-  }
-  el('home-button').onclick = () => {
-    if (notesDirty) {
-      el('note-status').textContent = 'ノートを保存してください';
-      el('save').focus();
-      return;
-    }
-    showHome(true);
-    const selected = [...document.querySelectorAll<HTMLButtonElement>('.deck-card')].find(
-      (card) => card.dataset.deckId === state?.deckId,
+      notesMode,
+      initial.notesAvailable,
     );
-    (selected ?? document.getElementById('library-search'))?.focus();
+    leave = new LeaveGuard({
+      pages: (deckId) => notes!.summaries(deckId).map(({ page }) => page),
+      save: (deckId, pages) => notes!.savePages(deckId, pages),
+      visible: () => slideshow.actual.visible === true,
+      deckIds: () => notes!.deckIds(),
+      changed: draw,
+    });
+    const nextFrame = el<HTMLIFrameElement>('next-preview');
+    if (nextFrame)
+      nextFrames = new window.NativeFrameController(nextFrame, {
+        origin: viewerOrigin,
+        decks: registry,
+        onRendered: (report) => {
+          if (
+            preview.kind !== 'end' &&
+            report.deckId === state.deckId &&
+            report.sessionRevision === previewRevision &&
+            preview.page === report.page &&
+            preview.clickIndex === report.clickIndex
+          ) {
+            preview = { ...preview, status: 'ready' };
+            draw();
+          }
+        },
+        onError: (cause) => {
+          console.error('Slive preview', cause);
+          if (preview.kind !== 'end') preview = { ...preview, status: 'failed' };
+          draw();
+        },
+      });
+    settings = mountSettings({
+      leave: (connect) => requestLeave('connect', connect),
+      applyTheme: appearance.apply,
+    });
+    library = mountLibrary({
+      origin: viewerOrigin,
+      decks: registry,
+      render: views.renderLibrary,
+      titlesChanged: draw,
+    });
+  }
+
+  // A ready acknowledgement may arrive on the same turn as the frame assignment.
+  window.addEventListener('message', (event: MessageEvent<unknown>) => {
+    if (!frames.message(event)) nextFrames?.message(event);
+  });
+
+  initialized = true;
+  opened = initial.session.sessionRevision > 0;
+  applySession(initial.session);
+  void applySwitch(initial.deckSwitch).catch(fail);
+  for (const next of eventSwitch) void applySwitch(next).catch(fail);
+  for (const next of eventSession) applySession(next);
+  if (closeRequested) requestLeave('close', () => invoke('app_exit'));
+
+  window.__nativePoc = {
+    action,
+    invoke,
+    getState: () => state,
+    getDrafts: () => notes?.snapshot() ?? {},
+    rendered,
+    getOrigin: () => viewerOrigin,
+    frames,
   };
+
   window.addEventListener(
     'keydown',
     (event) => {
-      if (role === 'audience' && event.key === 'Escape') {
+      if (!presenter && event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (!event.repeat) exitAudienceFullscreen();
+        if (!event.repeat) exitFullscreen();
         return;
       }
-      if (settings.open()) return;
-      if (!homeOpen && event.altKey && event.key === 'ArrowLeft' && !event.repeat) {
+      if (shortcutsBlocked()) return;
+      if (
+        !homeOpen &&
+        presenter &&
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        event.key === 'ArrowLeft' &&
+        !event.repeat
+      ) {
         event.preventDefault();
-        el('home-button').click();
+        returnToLibrary();
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (event.key === 'Escape' && target?.closest('#notes')) {
+        event.preventDefault();
+        notes?.endEdit();
+        el<HTMLElement>('notes-read')?.focus();
         return;
       }
       if (
         homeOpen ||
-        (event.target instanceof Element &&
-          event.target.closest('button,summary') &&
-          ['Enter', ' '].includes(event.key)) ||
-        editing(event.target) ||
         event.repeat ||
         event.ctrlKey ||
         event.metaKey ||
-        event.altKey
+        event.altKey ||
+        event.shiftKey ||
+        target?.closest(
+          'input,textarea,select,[contenteditable=true],[contenteditable=""],#stage-splitter',
+        ) ||
+        (target?.closest('button,summary,a') && ['Enter', ' '].includes(event.key))
       )
         return;
-      const kind: NativeActionKind | null = [
-        'ArrowRight',
-        'ArrowDown',
-        ' ',
-        'Enter',
-        'PageDown',
-      ].includes(event.key)
+      const kind = ['ArrowRight', 'ArrowDown', ' ', 'Enter', 'PageDown'].includes(event.key)
         ? 'next'
         : ['ArrowLeft', 'ArrowUp', 'Backspace', 'PageUp'].includes(event.key)
           ? 'previous'
@@ -292,102 +552,77 @@ type NativeAppElementMap = {
       if (kind) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        action(kind);
+        void action(kind);
       }
     },
     true,
   );
-  document.querySelectorAll<HTMLButtonElement>('[data-action]').forEach((button) => {
-    button.onclick = () => action(button.dataset.action as NativeActionKind);
+
+  if (!presenter) return;
+  const handlers: Record<string, () => void | Promise<unknown>> = {
+    previous: () => action('previous'),
+    next: () => action('next'),
+    toggleBlackout: () => action('toggleBlackout'),
+    toggleTimer: () => action('toggleTimer'),
+    resetTimer: () => action('resetTimer'),
+    home: returnToLibrary,
+    'slideshow-apply': () => slideshowCommand('apply'),
+    'slideshow-swap': () => slideshowCommand('swap'),
+    'slideshow-end': () => slideshowCommand('end'),
+    'note-edit': () => notes!.edit(),
+    'note-save': () => notes!.savePages(state.deckId, [state.page]),
+    'note-retry': () => notes!.show(state.deckId, state.page, true),
+    'draft-save': () =>
+      notes!.savePages(
+        state.deckId,
+        notes!.summaries(state.deckId, state.page).map(({ page }) => page),
+      ),
+    'leave-confirm': () => leave!.confirm(),
+    'leave-cancel': () => leave!.cancel(),
+    'leave-skip': () => leave!.skip(),
+    'switch-retry': () =>
+      switchState.kind === 'failed' ? openDeck(switchState.deckId) : undefined,
+    'alert-dismiss': () => {
+      alert = null;
+      if (switchState.kind === 'failed') dismissedSwitch = switchState.requestId;
+      draw();
+    },
+    'library-retry': () => library?.retry(),
+    'window-minimize': () => invoke('presenter_window_minimize'),
+    'window-toggle-maximize': () => invoke('presenter_window_toggle_maximize'),
+    'window-close': () => requestLeave('close', () => invoke('app_exit')),
+  };
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const button = target?.closest<HTMLButtonElement>('button');
+    if (!button || button.disabled) return;
+    const run =
+      button.dataset.action && Object.hasOwn(handlers, button.dataset.action)
+        ? handlers[button.dataset.action]
+        : null;
+    if (run) void Promise.resolve().then(run).catch(fail);
+    else if (button.matches('.deck-card[data-deck-id]') && button.dataset.deckId)
+      void openDeck(button.dataset.deckId).catch(fail);
+    else if (button.closest('#library-categories')) library?.selectCategory(button);
+    else if (button.id === 'slideshow-chip') void refreshDisplays();
   });
-  el('notes').oninput = () => {
-    notesDirty = true;
-    el('save').disabled = false;
-    el('note-status').textContent = '未保存';
-  };
-  el('save').onclick = async () => {
-    if (!noteView) return;
-    try {
-      const saving = { ...noteView };
-      const text = el('notes').value;
-      const revision = await invoke('save_notes', {
-        deckId: saving.deckId,
-        page: saving.page,
-        expectedRevision: saving.revision,
-        text,
-      });
-      drafts.delete(noteKey(saving.deckId, saving.page));
-      if (state!.deckId === saving.deckId && state!.page === saving.page) {
-        noteView.revision = revision;
-        noteView.sourceChanged = false;
-        notesDirty = el('notes').value !== text;
-        el('save').disabled = !notesDirty;
-        el('note-status').textContent = notesDirty ? '未保存' : '保存済み';
-      }
-    } catch (error) {
-      showError(
-        el('note-status'),
-        '保存できませんでした。ノートをコピーしてから開き直してください。',
-        error,
-      );
-    }
-  };
-  window.setInterval(() => {
-    if (!state?.timer) return;
-    const elapsed =
-      state.timer.elapsedMs +
-      (state.timer.startedAt === null ? 0 : Math.max(0, Date.now() - state.timer.startedAt));
-    const secs = Math.floor(elapsed / 1000);
-    el('timer').textContent =
-      `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
-  }, 200);
-  window.__nativePoc = {
-    action,
-    invoke,
-    getState: () => state!,
-    getDrafts: () => Object.fromEntries(drafts),
-    rendered,
-    getOrigin: () => viewerOrigin,
-    frames,
-  };
-  if (role === 'presenter') {
-    try {
-      const monitors = await invoke('displays');
-      el('displays').replaceChildren(
-        ...monitors.map((monitor) =>
-          Object.assign(document.createElement('option'), {
-            value: String(monitor.index),
-            textContent: `${monitor.name || '画面 ' + (monitor.index + 1)} (${monitor.width}×${monitor.height})`,
-          }),
-        ),
-      );
-      el('display-status').textContent =
-        monitors.length === 1 ? '外部ディスプレイは接続されていません' : '';
-      el('swap').disabled = monitors.length < 2;
-    } catch (error) {
-      showError(el('display-status'), '画面の設定を変更できませんでした', error);
-    }
-    el('note-size').oninput = () => {
-      el('notes').style.fontSize = `${el('note-size').value}px`;
-    };
-    el('swap').onclick = async () => {
-      try {
-        await invoke('swap_windows');
-        el('display-status').textContent = '画面の配置を確認してください';
-      } catch (error) {
-        showError(el('display-status'), '画面の設定を変更できませんでした', error);
-      }
-    };
-    el('apply-display').onclick = async () => {
-      try {
-        await invoke('audience_display', {
-          index: el('displays').value ? Number(el('displays').value) : null,
-          fullscreen: el('fullscreen').checked,
-        });
-        el('display-status').textContent = '投影先の画面を確認してください';
-      } catch (error) {
-        showError(el('display-status'), '画面の設定を変更できませんでした', error);
-      }
-    };
-  }
-})();
+  el<HTMLTextAreaElement>('notes')?.addEventListener('input', (event) =>
+    notes!.input((event.target as HTMLTextAreaElement).value),
+  );
+  document.addEventListener('mousedown', (event) => {
+    const edge = resizeEdge(event, windowState);
+    if (edge) void invoke('presenter_window_start_resize', { edge }).catch(fail);
+  });
+
+  void invoke('slideshow_get').then(setSlideshow).catch(fail);
+  const windowVersion = windowEventCount;
+  void invoke('presenter_window_get')
+    .then((value) => {
+      if (windowVersion !== windowEventCount) return;
+      windowState = value;
+      draw();
+    })
+    .catch(fail);
+  void refreshDisplays();
+  window.setInterval(renderTime, 200);
+}

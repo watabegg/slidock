@@ -1,5 +1,6 @@
 import { createCatalogClient, createPaginatedCatalogSource } from '@slidock/slidock/client';
 import type { CatalogDeck, JsonValue } from '@slidock/protocol/contracts';
+import type { LibraryViewModel, LibraryCard } from './contract';
 
 const text = (value: JsonValue | undefined): string =>
   Array.isArray(value)
@@ -11,148 +12,21 @@ const text = (value: JsonValue | undefined): string =>
 export function mountLibrary(options: {
   origin: string;
   decks: NativeDeck[];
-  open: (id: string) => Promise<void>;
-  title: (id: string, title: string) => void;
-}): void {
-  const grid = document.getElementById('library-grid')!;
-  const search = document.getElementById('library-search') as HTMLInputElement;
-  const status = document.getElementById('library-status')!;
-  const navigation = document.getElementById('library-categories')!;
+  render: (vm: LibraryViewModel) => void;
+  titlesChanged: () => void;
+}) {
+  const search = document.querySelector<HTMLInputElement>('#library-search');
   let selected: string | null = null;
+  let selectedDeckId: string | null = null;
+  let openingDeckId: string | null = null;
   let catalog = new Map<string, CatalogDeck>();
-  let loading = true;
-  let failed = false;
-  const draw = (): void => {
-    const query = search.value.trim().toLocaleLowerCase();
-    const decks = options.decks.filter((deck) => {
-      const item = catalog.get(deck.id);
-      if (selected !== null && JSON.stringify(item?.categoryPath ?? []) !== selected) return false;
-      return [
-        deck.id,
-        item?.title,
-        ...(item?.categoryPath ?? []),
-        ...Object.values(item?.frontmatter ?? {}).map(text),
-      ]
-        .join(' ')
-        .toLocaleLowerCase()
-        .includes(query);
-    });
-    status.textContent = loading
-      ? '資料を読み込み中…'
-      : failed
-        ? '表紙を読み込めませんでした。資料名から開けます。'
-        : decks.length
-          ? ''
-          : '一致する資料がありません';
-    const groups = new Map<string, HTMLElement>();
-    grid.replaceChildren();
-    for (const deck of decks) {
-      const category = catalog.get(deck.id)?.categoryPath ?? [];
-      const key = JSON.stringify(category);
-      let cards = groups.get(key);
-      if (!cards) {
-        const section = document.createElement('section');
-        section.className = 'library-category';
-        const heading = document.createElement('h2');
-        heading.textContent = category.length ? category.join(' / ') : '未分類';
-        cards = document.createElement('div');
-        cards.className = 'category-decks';
-        section.append(heading, cards);
-        grid.append(section);
-        groups.set(key, cards);
-      }
-      const item = catalog.get(deck.id);
-      const button = document.createElement('button');
-      button.className = 'deck-card';
-      button.dataset.deckId = deck.id;
-      const cover = document.createElement('div');
-      cover.className = 'deck-cover';
-      const fallback = document.createElement('span');
-      fallback.className = 'cover-fallback';
-      fallback.textContent = item?.title || deck.id;
-      cover.append(fallback);
-      if (item) {
-        const src = new URL(item.thumbnail.src, options.origin);
-        // Keep authenticated thumbnails on the same transport as the catalog.
-        if (src.origin === new URL(options.origin).origin && !src.username && !src.password) {
-          const image = document.createElement('img');
-          image.alt = '';
-          image.loading = 'lazy';
-          image.src = src.href;
-          image.onerror = () => image.remove();
-          cover.append(image);
-        }
-      }
-      const info = document.createElement('div');
-      info.className = 'deck-info';
-      const title = document.createElement('h3');
-      title.textContent = item?.title || deck.id;
-      const description = document.createElement('p');
-      description.textContent = text(item?.frontmatter.subtitle || item?.frontmatter.description);
-      const meta = document.createElement('div');
-      meta.className = 'deck-meta';
-      for (const value of [
-        text(item?.frontmatter.author),
-        text(item?.frontmatter.date),
-        `${deck.clickTotals.length} ページ`,
-      ]) {
-        if (!value) continue;
-        const span = document.createElement('span');
-        span.textContent = value;
-        meta.append(span);
-      }
-      const tags = document.createElement('div');
-      tags.className = 'deck-tags';
-      const values = item?.frontmatter.tags;
-      for (const value of Array.isArray(values) ? values : values ? [values] : []) {
-        if (!text(value)) continue;
-        const tag = document.createElement('span');
-        tag.textContent = text(value);
-        tags.append(tag);
-      }
-      info.append(title, description, meta, tags);
-      button.append(cover, info);
-      button.onclick = async () => {
-        button.disabled = true;
-        try {
-          await options.open(deck.id);
-        } finally {
-          button.disabled = false;
-        }
-      };
-      cards.append(button);
-    }
-  };
-  const drawNavigation = (): void => {
-    const categories = new Map<string, string>();
-    for (const deck of options.decks) {
-      const path = catalog.get(deck.id)?.categoryPath ?? [];
-      categories.set(JSON.stringify(path), path.length ? path.join(' / ') : '未分類');
-    }
-    const entries: Array<[string | null, string]> = [[null, 'すべて'], ...categories];
-    navigation.replaceChildren(
-      ...entries.map(([key, label]) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = label;
-        button.setAttribute('aria-current', String(selected === key));
-        button.onclick = () => {
-          selected = key;
-          for (const item of navigation.querySelectorAll('button'))
-            item.setAttribute('aria-current', String(item === button));
-          draw();
-          document.querySelector('.library-content')?.scrollTo({ top: 0 });
-        };
-        return button;
-      }),
-    );
-  };
-  search.oninput = draw;
-  drawNavigation();
-  draw();
-  void createCatalogClient(
+  let status: LibraryViewModel['status'] = 'loading';
+  let generation = 0;
+  const categories = new Map<string, { label: string; count: number }>();
+  const catalogUrl = new URL('/catalog.json', options.origin);
+  const client = createCatalogClient(
     createPaginatedCatalogSource({
-      url: new URL('/catalog.json', options.origin).href,
+      url: catalogUrl.href,
       fetch: async (input) => {
         const url = new URL(String(input));
         const body = await window.__TAURI__.core.invoke('catalog_page', {
@@ -161,18 +35,115 @@ export function mountLibrary(options: {
         return new Response(body, { headers: { 'content-type': 'application/json' } });
       },
     }),
-  )
-    .getCatalog({ signal: AbortSignal.timeout(12000) })
-    .then((result) => {
-      catalog = new Map(result.decks.map((deck) => [deck.id, deck]));
-      for (const deck of result.decks) options.title(deck.id, deck.title);
-    })
-    .catch(() => {
-      failed = true;
-    })
-    .finally(() => {
-      loading = false;
-      drawNavigation();
-      draw();
+  );
+
+  function draw(): void {
+    const query = (search?.value ?? '').trim().toLocaleLowerCase();
+    const groups = new Map<string, LibraryViewModel['groups'][number]>();
+    categories.clear();
+    for (const deck of options.decks) {
+      const item = catalog.get(deck.id);
+      const path = item?.categoryPath ?? [];
+      const key = JSON.stringify(path);
+      const label = path.length ? path.join(' / ') : '未分類';
+      const count = (categories.get(key)?.count ?? 0) + 1;
+      categories.set(key, { label, count });
+      if (selected !== null && selected !== key) continue;
+      const matches = [
+        deck.id,
+        item?.title,
+        ...path,
+        ...Object.values(item?.frontmatter ?? {}).map(text),
+      ]
+        .join(' ')
+        .toLocaleLowerCase()
+        .includes(query);
+      if (!matches) continue;
+      let group = groups.get(key);
+      if (!group) {
+        group = { key, label, cards: [] };
+        groups.set(key, group);
+      }
+      group.cards.push({
+        deckId: deck.id,
+        title: item?.title || deck.id,
+        thumbnailUrl: thumbnail(item),
+        description: text(item?.frontmatter.subtitle || item?.frontmatter.description),
+        author: text(item?.frontmatter.author),
+        date: text(item?.frontmatter.date),
+        pages: deck.clickTotals.length,
+      } satisfies LibraryCard);
+    }
+    options.render({
+      status,
+      categories: [
+        { key: null, label: 'すべて', count: options.decks.length, current: selected === null },
+        ...Array.from(categories, ([key, value]) => ({ ...value, key, current: key === selected })),
+      ],
+      groups: [...groups.values()],
+      selectedDeckId,
+      openingDeckId,
     });
+  }
+
+  function thumbnail(item: CatalogDeck | undefined): string | null {
+    if (!item) return null;
+    try {
+      const src = new URL(item.thumbnail.src, catalogUrl);
+      // Custom-scheme URLs have opaque origins in some WebViews.
+      if (
+        src.protocol === catalogUrl.protocol &&
+        src.host === catalogUrl.host &&
+        !src.username &&
+        !src.password
+      )
+        return src.href;
+    } catch {
+      // The card can still open using its registry entry.
+    }
+    return null;
+  }
+
+  async function load(): Promise<void> {
+    const request = ++generation;
+    status = 'loading';
+    draw();
+    try {
+      const result = await client.getCatalog({ signal: AbortSignal.timeout(12000) });
+      if (request !== generation) return;
+      catalog = new Map(result.decks.map((deck) => [deck.id, deck]));
+      status = 'ready';
+    } catch {
+      if (request !== generation) return;
+      status = 'error';
+    }
+    options.titlesChanged();
+    draw();
+  }
+
+  search?.addEventListener('input', draw);
+  void load();
+  return {
+    retry: load,
+    title: (id: string) => catalog.get(id)?.title || id,
+    selectCategory(button: HTMLButtonElement): void {
+      const category = button.dataset.libraryCategory;
+      if (category === undefined || (category && !categories.has(category))) return;
+      selected = category || null;
+      draw();
+      document.querySelector('.library-content')?.scrollTo({ top: 0 });
+    },
+    update(selection: string | null, opening: string | null): void {
+      if (selectedDeckId === selection && openingDeckId === opening) return;
+      selectedDeckId = selection;
+      openingDeckId = opening;
+      draw();
+    },
+    focus(id: string | null): void {
+      const card = [...document.querySelectorAll<HTMLElement>('.deck-card[data-deck-id]')].find(
+        (element) => element.dataset.deckId === id,
+      );
+      (card ?? search)?.focus();
+    },
+  };
 }

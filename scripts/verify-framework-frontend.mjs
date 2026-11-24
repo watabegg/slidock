@@ -179,7 +179,7 @@ app.mount(document.querySelector('#app'));
   const homeErrors = [];
   homePage.on('pageerror', (error) => homeErrors.push(error.message));
   await homePage.goto(homeUrl);
-  await homePage.locator('.deck-card').first().waitFor();
+  await homePage.locator('a.deck-card').first().waitFor();
   assert.equal(
     await homePage.locator('.brand span').textContent(),
     '<img id="config-injection" src=x onerror="window.configPwned=true">',
@@ -218,9 +218,46 @@ app.mount(document.querySelector('#app'));
     .getByRole('alert')
     .getByText(/安全な既定設定/u)
     .waitFor();
-  await homePage.locator('.deck-card').first().waitFor();
+  await homePage.locator('a.deck-card').first().waitFor();
   assert.equal(await homePage.locator('.brand span').textContent(), 'Slidock');
   await homePage.unroute(`${homeUrl}/`);
+
+  await homePage.goto(homeUrl);
+  await homePage.locator('a.deck-card').first().waitFor();
+  const fixtureCatalogUrl = `${homeUrl}/catalog.json`;
+  const sharedHeader = await homePage.locator('.library-header').innerText();
+  let respond;
+  const delayed = new Promise((resolve) => {
+    respond = resolve;
+  });
+  let attempts = 0;
+  await homePage.route(fixtureCatalogUrl, async (route) => {
+    if (attempts++ === 0) {
+      await delayed;
+      await route.fulfill({ status: 503, body: 'unavailable' });
+    } else {
+      await route.fulfill({ json: home.catalog });
+    }
+  });
+  await homePage.goto(homeUrl, { waitUntil: 'domcontentloaded' });
+  await homePage.getByRole('status').getByText('資料一覧を読み込み中').waitFor();
+  assert.equal(await homePage.locator('.library-header').innerText(), sharedHeader);
+  respond();
+  await homePage.getByRole('alert').getByText('資料一覧を取得できませんでした').waitFor();
+  assert.match(await homePage.getByRole('alert').innerText(), /503 Service Unavailable/u);
+  assert.equal(await homePage.locator('.library-header').innerText(), sharedHeader);
+  await homePage.getByRole('button', { name: '再試行' }).click();
+  await homePage.locator('a.deck-card').first().waitFor();
+  await homePage.unroute(fixtureCatalogUrl);
+  await homePage.route(fixtureCatalogUrl, (route) =>
+    route.fulfill({ json: { schemaVersion: 1, categories: [], decks: [] } }),
+  );
+  await homePage.goto(homeUrl);
+  await homePage.getByText('資料がありません', { exact: true }).waitFor();
+  assert.equal(await homePage.locator('.library-header').innerText(), sharedHeader);
+  await homePage.unroute(fixtureCatalogUrl);
+  await homePage.goto(homeUrl);
+  await homePage.locator('a.deck-card').first().waitFor();
 
   const page = await browser.newPage();
   await page.addInitScript(() => {
@@ -271,25 +308,74 @@ button { font: 900 19px monospace; }`;
   });
 
   const primary = page.locator('#primary-ui');
+  const search = primary.getByRole('searchbox', { name: '資料を検索' });
+  const tag = primary.getByRole('button', { name: 'タグで絞り込み' });
+  const sort = primary.getByRole('button', { name: '並び替え' });
+  const selectOption = async (trigger, option) => {
+    await trigger.click();
+    const list = primary.getByRole('listbox');
+    await list.getByRole('option', { name: option }).click();
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  };
+  assert.equal(await primary.locator('select').count(), 0);
+  assert.equal(await tag.getAttribute('aria-haspopup'), 'listbox');
+  await tag.click();
+  const listbox = primary.getByRole('listbox');
+  assert.equal(await tag.getAttribute('aria-expanded'), 'true');
+  assert.equal(
+    await listbox.getByRole('option', { name: /^すべて/u }).getAttribute('aria-selected'),
+    'true',
+  );
+  assert.match(await listbox.getByRole('option', { name: /^intro/u }).textContent(), /2/u);
+  await page.keyboard.press('End');
+  await page.keyboard.press('Home');
+  assert.equal(
+    await listbox.getAttribute('aria-activedescendant'),
+    await listbox.getByRole('option', { name: /^すべて/u }).getAttribute('id'),
+  );
+  await page.keyboard.press('i');
+  assert.equal(
+    await listbox.getAttribute('aria-activedescendant'),
+    await listbox.getByRole('option', { name: /^intro/u }).getAttribute('id'),
+  );
+  await page.keyboard.press('Enter');
+  assert.equal(await tag.getAttribute('aria-expanded'), 'false');
+  assert.equal(await tag.evaluate((element) => document.activeElement === element), true);
+  await tag.click();
+  assert.equal(
+    await listbox.getByRole('option', { name: /^intro/u }).getAttribute('aria-selected'),
+    'true',
+  );
+  await page.keyboard.press('Escape');
+  assert.equal(await tag.evaluate((element) => document.activeElement === element), true);
+  await tag.click();
+  const selectedId = await listbox.getAttribute('aria-activedescendant');
+  await page.keyboard.press('ArrowDown');
+  assert.notEqual(await listbox.getAttribute('aria-activedescendant'), selectedId);
+  await page.keyboard.press('ArrowUp');
+  assert.equal(await listbox.getAttribute('aria-activedescendant'), selectedId);
+  await page.keyboard.press('Space');
+  assert.equal(await tag.getAttribute('aria-expanded'), 'false');
+  await tag.click();
+  await page.keyboard.press('Tab');
+  assert.equal(await tag.getAttribute('aria-expanded'), 'false');
+  await tag.click();
+  await search.click();
+  assert.equal(await tag.getAttribute('aria-expanded'), 'false');
   await primary.getByRole('button', { name: 'science', exact: true }).click();
-  await primary.getByRole('combobox', { name: 'タグで絞り込み' }).selectOption('intro');
-  await primary.getByRole('searchbox', { name: '資料を検索' }).fill('  WAVE ');
+  await search.fill('  WAVE ');
   assert.deepEqual(
     await primary
       .locator('.fixture-card')
       .evaluateAll((cards) => cards.map((card) => card.dataset.deck)),
     ['science/physics'],
   );
-  await primary.getByRole('searchbox', { name: '資料を検索' }).fill('matter');
+  await search.fill('matter');
   assert.equal(await primary.locator('.fixture-card').count(), 0);
-  assert.equal(
-    await primary.locator('.empty-library').textContent(),
-    '条件に一致するスライドがありません。',
-  );
-  await primary.getByRole('searchbox', { name: '資料を検索' }).fill('');
-  await primary.getByRole('combobox', { name: 'タグで絞り込み' }).selectOption('');
-  await primary.getByRole('button', { name: 'すべて', exact: true }).click();
-  await primary.getByRole('combobox', { name: '並び替え' }).selectOption('title');
+  await primary.getByText('条件に一致する資料がありません', { exact: true }).waitFor();
+  await primary.getByRole('button', { name: '条件をクリア' }).last().click();
+  assert.equal(await primary.locator('.fixture-card').count(), 3);
+  await selectOption(sort, 'タイトル順');
   const titleOrder = [...home.catalog.decks]
     .sort((left, right) =>
       left.title < right.title
@@ -309,7 +395,7 @@ button { font: 900 19px monospace; }`;
       .evaluateAll((cards) => cards.map((card) => card.dataset.deck)),
     titleOrder,
   );
-  await primary.getByRole('combobox', { name: '並び替え' }).selectOption('date');
+  await selectOption(sort, '新しい順');
   const dateOrder = [...home.catalog.decks]
     .map((deck, index) => ({
       deck,
@@ -330,22 +416,22 @@ button { font: 900 19px monospace; }`;
       .evaluateAll((cards) => cards.map((card) => card.dataset.deck)),
     dateOrder,
   );
-  await primary.getByRole('searchbox', { name: '資料を検索' }).fill('53.0.0');
-  assert.equal(await primary.locator('.fixture-card').count(), 0);
-  assert.equal(
-    await primary.locator('.empty-library').textContent(),
-    '条件に一致するスライドがありません。',
-  );
   assert.doesNotMatch(
     await primary.locator('.library').innerText(),
     /(?:53\.0\.0|slidev53|revision-)/u,
+  );
+  await primary.getByRole('searchbox', { name: '資料を検索' }).fill('53.0.0');
+  assert.equal(await primary.locator('.fixture-card').count(), 0);
+  assert.equal(
+    await primary.locator('.empty-library p').textContent(),
+    '条件に一致する資料がありません',
   );
   await primary.getByRole('searchbox', { name: '資料を検索' }).fill('wave');
 
   const controlsOff = page.locator('#controls-off-ui');
   assert.equal(await controlsOff.getByRole('searchbox', { name: '資料を検索' }).count(), 0);
-  assert.equal(await controlsOff.getByRole('combobox', { name: 'タグで絞り込み' }).count(), 0);
-  assert.equal(await controlsOff.getByRole('combobox', { name: '並び替え' }).count(), 0);
+  assert.equal(await controlsOff.getByRole('button', { name: 'タグで絞り込み' }).count(), 0);
+  assert.equal(await controlsOff.getByRole('button', { name: '並び替え' }).count(), 0);
   await controlsOff.locator('#set-custom-query').click();
   await controlsOff.locator('#set-custom-tag').click();
   await controlsOff.locator('#set-custom-sort').click();
@@ -360,6 +446,16 @@ button { font: 900 19px monospace; }`;
       .evaluateAll((cards) => cards.map((card) => card.dataset.deck)),
     ['science/physics'],
   );
+
+  const fullWidth = await homePage
+    .locator('a.deck-card')
+    .filter({ hasText: 'Wave Motion' })
+    .evaluate((card) => card.getBoundingClientRect().width);
+  await homePage.getByRole('searchbox', { name: '資料を検索' }).fill('Wave Motion');
+  const filteredWidth = await homePage
+    .locator('a.deck-card')
+    .evaluate((card) => card.getBoundingClientRect().width);
+  assert.ok(Math.abs(fullWidth - filteredWidth) <= 1, 'Filtering preserves the card track width');
 
   const beforeRefresh = await page.evaluate(() => globalThis.frameworkFrontendFixture.state());
   const refreshedCatalog = structuredClone(home.catalog);
@@ -379,8 +475,8 @@ button { font: 900 19px monospace; }`;
     ['science/physics'],
   );
   assert.equal(
-    await page.locator('#empty-state-ui .empty-library').textContent(),
-    'スライドがありません。',
+    await page.locator('#empty-state-ui .empty-library p').textContent(),
+    '資料がありません',
   );
   assert.equal(pageErrors.length, 0);
 

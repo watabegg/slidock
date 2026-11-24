@@ -6,7 +6,11 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
-import { compileContract, stableJson } from '@slidock/slidev-adapter/static-runtime';
+import {
+  compileContract,
+  patchNavControls,
+  stableJson,
+} from '@slidock/slidev-adapter/static-runtime';
 import { snapshotRuntime } from './runtime-snapshot.mjs';
 import {
   preserveReleaseAssetInLayoutHelper,
@@ -48,6 +52,7 @@ const components = await collectComponents(
   themeRoots.map((root) => ({ root: join(root, 'components'), kind: 'theme' })),
 );
 const frontendRoot = dirname(fileURLToPath(import.meta.resolve('@slidock/slidock/frontend')));
+const homeLink = join(frontendRoot, 'SlideHomeLink.vue');
 const plugins = (await ViteSlidevPlugin(options))
   .flat(Infinity)
   .filter(Boolean)
@@ -143,6 +148,8 @@ const adapter = {
   transform: {
     order: 'pre',
     handler(code, id) {
+      const nav = patchNavControls({ code, id, clientRoot, clientVersion, homeLink });
+      if (nav !== undefined) return nav;
       const sourceId = id.split('?')[0];
       if (sourceId === join(clientRoot, 'layoutHelper.ts'))
         return preserveReleaseAssetInLayoutHelper(code);

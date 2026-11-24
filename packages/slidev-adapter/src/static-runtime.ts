@@ -203,3 +203,5 @@ export function stableJson(value: unknown): string | undefined {
   }
   return JSON.stringify(value);
 }
+
+export { patchNavControls } from './nav-controls.js';

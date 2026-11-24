@@ -123,6 +123,29 @@ async function checkImages(page, origin, deck, colors) {
   }
 }
 
+async function checkSlideNavigation(page, origin, deck) {
+  const id = deck.id.split('/').map(encodeURIComponent).join('/');
+  const url = `${origin}${basePath}${id}/1`;
+  const primary = page.locator('.slidev-page[data-slidev-no="1"]');
+  const homeLink = page.locator('nav > div > [data-slidock-home-link]:first-child');
+  await page.goto(url);
+  await primary.waitFor({ state: 'visible' });
+  assert.equal(await homeLink.getAttribute('href'), basePath);
+  assert.equal(await page.locator('.slide-library-home').count(), 1);
+  await page.keyboard.press('Tab');
+  assert.equal(await homeLink.evaluate((element) => document.activeElement === element), true);
+  await page.keyboard.press('Enter');
+  await page.waitForURL(`${origin}${basePath}`);
+  for (const query of ['?embedded=true', '?labThumbnail=true', '?print']) {
+    await page.goto(url + query);
+    await primary.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('.slide-library-home').count(), 0, query);
+  }
+  await page.goto(`${origin}${basePath}${id}/presenter/1`);
+  await page.locator('.slidev-presenter').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('.slide-library-home').count(), 0, 'presenter route');
+}
+
 for (const runtime of ['.', 'examples/slidev52']) {
   test(
     `relative frontmatter images render in a shared subpath build (${runtime})`,
@@ -149,6 +172,7 @@ for (const runtime of ['.', 'examples/slidev52']) {
         const origin = `http://127.0.0.1:${server.address().port}`;
         await checkImages(page, origin, options.decks[0], '#234567');
         await checkImages(page, origin, options.decks[1], '#987654');
+        await checkSlideNavigation(page, origin, options.decks[0]);
         assert.deepEqual(failures, []);
       } finally {
         await browser.close();
@@ -197,7 +221,33 @@ test(
           ?.includes('updated.svg'),
       );
       await checkImages(page, origin, options.decks[0], ['#abcdef', '#abcdef', '#234567']);
+      await checkSlideNavigation(page, origin, options.decks[0]);
       assert.deepEqual(failedImages, []);
+    } finally {
+      await browser.close();
+      await server.close();
+    }
+  },
+);
+
+test(
+  'Slidev 52 development exposes Home first below the site mount',
+  { timeout: 90_000 },
+  async (t) => {
+    const options = await fixture(t);
+    const server = await devHub({
+      ...options,
+      dependencyRoot: join(repository, 'examples/slidev52'),
+      port: 0,
+    });
+    const browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.CHROMIUM_EXECUTABLE,
+    });
+    try {
+      const page = await browser.newPage();
+      await page.addInitScript(() => localStorage.setItem('slidev-wake-lock', 'false'));
+      await checkSlideNavigation(page, new URL(server.url).origin, options.decks[0]);
     } finally {
       await browser.close();
       await server.close();

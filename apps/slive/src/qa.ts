@@ -18,6 +18,22 @@ type NativeQaElementMap = {
     }
     throw new Error('condition timeout');
   };
+  const button = (action: string) =>
+    document.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!;
+  const noteKind = () => document.getElementById('notes-panel')?.dataset.kind;
+  async function editNote(): Promise<HTMLTextAreaElement> {
+    await until(() => noteKind() === 'read');
+    check('reading mode keeps the editor hidden', element('notes').hidden);
+    button('note-edit').click();
+    await until(() => noteKind() === 'editing' && !element('notes').hidden);
+    return element('notes');
+  }
+  async function saveNote(): Promise<void> {
+    button('note-save').click();
+    await until(
+      () => noteKind() === 'read' && Object.keys(window.__nativePoc!.getDrafts()).length === 0,
+    );
+  }
   const assertions: Array<{ name: string; pass: boolean }> = [];
   const check = (name: string, condition: unknown): void => {
     assertions.push({ name, pass: !!condition });
@@ -37,7 +53,7 @@ type NativeQaElementMap = {
       await until(() => cover.complete && cover.naturalWidth > 0);
       check(
         'library loads thumbnails and frontmatter',
-        document.querySelector('.deck-info h3')!.textContent!.includes('AAA 1'),
+        document.querySelector('.deck-card h3')!.textContent!.includes('AAA 1'),
       );
       check(
         'library groups decks by category',
@@ -46,8 +62,9 @@ type NativeQaElementMap = {
           .join(',') === 'aaa,bbb',
       );
       check(
-        'library hides redundant toolbar',
-        getComputedStyle(document.getElementById('presenter-header')!).display === 'none',
+        'library shows the title bar and search',
+        getComputedStyle(document.getElementById('titlebar')!).display !== 'none' &&
+          !!document.querySelector('#titlebar #library-search'),
       );
       await sleep(16000);
       check(
@@ -55,20 +72,22 @@ type NativeQaElementMap = {
         poc.frames.stats.documentLoads === 0 && !document.getElementById('status')!.textContent,
       );
       check(
-        'home gives the Slive icon a dedicated place',
-        document.querySelector<HTMLImageElement>('.library-brand img')!.getBoundingClientRect()
-          .width >= 100,
+        'title bar brand aligns with the library sidebar',
+        Math.abs(
+          document.querySelector('#titlebar .titlebar-brand')!.getBoundingClientRect().width -
+            document.querySelector('.library-sidebar')!.getBoundingClientRect().width,
+        ) < 1,
       );
       const categoryButtons = [
         ...document.querySelectorAll<HTMLButtonElement>('#library-categories button'),
       ];
-      categoryButtons.find((button) => button.textContent === 'bbb')!.click();
+      categoryButtons.find((button) => button.textContent?.trim().startsWith('bbb'))!.click();
       check(
         'sidebar selects a category',
         document.querySelectorAll('.deck-card').length === 2 &&
           document.querySelector('.library-category > h2')!.textContent === 'bbb',
       );
-      categoryButtons[0]!.click();
+      document.querySelector<HTMLButtonElement>('#library-categories button')!.click();
       check(
         'sidebar restores all categories',
         document.querySelectorAll('.deck-card').length === 4,
@@ -83,7 +102,7 @@ type NativeQaElementMap = {
     }
     if (!snapshot.sourceOrigin) {
       const beforeSettings = await poc.invoke('settings_get');
-      document.querySelector<HTMLButtonElement>('#library [data-open-settings]')!.click();
+      document.querySelector<HTMLButtonElement>('#titlebar [data-open-settings]')!.click();
       const settingsDialog = document.getElementById('settings-dialog') as HTMLDialogElement;
       await until(() => settingsDialog.open);
       document.querySelector<HTMLButtonElement>('[data-theme-choice=dark]')!.click();
@@ -125,6 +144,7 @@ type NativeQaElementMap = {
     check('card opens presenter without deck select', !document.getElementById('decks'));
     const selectedDeck = poc.getState().deckId;
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true }));
+    await until(() => document.body.classList.contains('library-open'));
     check('back shortcut returns to library', document.body.classList.contains('library-open'));
     check(
       'back restores selected card focus',
@@ -157,8 +177,8 @@ type NativeQaElementMap = {
     };
     if (snapshot.notesMode === 'sidecar') {
       const initialRender = await rendered();
-      await until(() => !element('notes').disabled);
-      check('remote local notes enabled', snapshot.notesAvailable && !element('notes').disabled);
+      await until(() => noteKind() === 'read');
+      check('remote local notes enabled', snapshot.notesAvailable && noteKind() === 'read');
       const deckId = poc.getState().deckId;
       const page = poc.getState().page;
       const deck = snapshot.decks.find((item) => item.id === deckId);
@@ -202,25 +222,19 @@ type NativeQaElementMap = {
       if (revisionPinned) {
         if (!persistedFromPreviousRun) {
           check('initial notes have no stale-source warning', !revisionWarning);
+          await editNote();
           element('notes').value = marker;
           element('notes').dispatchEvent(new Event('input'));
-          element('save').click();
-          await until(
-            () =>
-              element('save').disabled && element('note-status').textContent!.includes('保存済み'),
-          );
+          await saveNote();
           await poc.invoke('capture', { label: 'presenter', name: 'step7-note-saved' });
           await poc.invoke('capture', { label: 'presenter', name: 'revision-a-before-b' });
           await poc.invoke('capture', { label: 'audience', name: 'revision-a-before-b' });
         }
       } else {
+        await editNote();
         element('notes').value = marker;
         element('notes').dispatchEvent(new Event('input'));
-        element('save').click();
-        await until(
-          () =>
-            element('save').disabled && element('note-status').textContent!.includes('保存済み'),
-        );
+        await saveNote();
       }
       const reopened = await poc.invoke('qa_reopen_notes', { deckId, page });
       if (revisionPinned) {
@@ -530,48 +544,62 @@ type NativeQaElementMap = {
       'previous returns previous final click',
       poc.getState().page === 2 && poc.getState().clickIndex === 2,
     );
-    const editor = element('notes');
-    await until(() => !editor.disabled);
+    const editor = await editNote();
     editor.focus();
     const before = poc.getState().sessionRevision;
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await sleep(300);
     check('notes keyboard suppression', poc.getState().sessionRevision === before);
     const original = editor.value;
-    editor.value = `${original}\nNative PoC save roundtrip.`;
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    element('save').click();
-    await until(() => element('note-status').textContent === '保存済み');
-    check('notes native save', element('note-status').textContent === '保存済み');
-    const reopened = await poc.invoke('qa_reopen_notes', {
-      deckId: poc.getState().deckId,
-      page: poc.getState().page,
-    });
-    check('saved private mapping survives new document instance', reopened.text === editor.value);
-    editor.value = original;
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    element('save').click();
-    await until(() => element('note-status').textContent === '保存済み');
-    check('notes restore roundtrip', editor.value === original);
-    editor.value = `${original}\nPreserved draft.`;
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    const editText = (text: string) => {
+      editor.value = text;
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const edited = `${original}\nNative PoC save roundtrip.`;
+    editText(edited);
+    await saveNote();
+    const noteLocation = { deckId: poc.getState().deckId, page: poc.getState().page };
+    const reopened = await poc.invoke('qa_reopen_notes', noteLocation);
+    check('saved private mapping survives new document instance', reopened.text === edited);
+    await editNote();
+    editText(original);
+    await saveNote();
+    check(
+      'notes restore roundtrip',
+      (await poc.invoke('read_notes', noteLocation)).text === original,
+    );
+    await editNote();
+    const draft = `${original}\nPreserved draft.`;
+    editText(draft);
+    button('next').click();
+    await until(() => poc.getState().page === 3);
+    check(
+      'presenter Next retains draft and shows the save notice on another page',
+      Object.values(poc.getDrafts()).some((entry) => entry.text === draft) &&
+        !!document.querySelector('#draft-notice [data-action="draft-save"]'),
+    );
+    button('home').click();
+    await until(() => (document.getElementById('leave-dialog') as HTMLDialogElement).open);
+    check('leaving prompts for saving', !document.body.classList.contains('library-open'));
+    button('leave-cancel').click();
+    await poc.action('previous');
+    await until(() => document.getElementById('notes-read')?.textContent?.trim() === draft.trim());
+    await editNote();
+    editText(original);
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await editNote();
+    editText(draft);
     await poc.invoke('qa_audience_next');
     await until(() => poc.getState().page === 3);
-    await sleep(1200);
     check(
-      'audience input reaches Rust and preserves editor draft',
-      Object.values(poc.getDrafts()).some((draft) => draft.text.endsWith('Preserved draft.')),
+      'audience input reaches Rust and retains the draft',
+      Object.values(poc.getDrafts()).some((entry) => entry.text === draft),
     );
     await poc.action('previous');
-    await until(() => element('notes').value.endsWith('Preserved draft.'));
-    check(
-      'draft restored after audience navigation',
-      element('note-status').textContent === '未保存',
-    );
-    editor.value = original;
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    element('save').click();
-    await until(() => element('note-status').textContent === '保存済み');
+    await editNote();
+    editText(original);
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    check('restoring the original clears the draft', Object.keys(poc.getDrafts()).length === 0);
     const beforePreview = poc.getState().sessionRevision;
     element('next-preview').contentWindow!.postMessage({ nativeTestKey: 'Enter' }, '*');
     await sleep(300);
@@ -585,20 +613,59 @@ type NativeQaElementMap = {
     );
     await poc.action('resetTimer');
     check('Rust timer reset', poc.getState().timer.elapsedMs === 0);
-    await poc.action('toggleBlackout');
-    await sleep(600);
-    await poc.invoke('capture', { label: 'audience', name: 'blackout' });
-    check('blackout', poc.getState().blackout);
-    await poc.action('toggleBlackout');
     const monitors = await poc.invoke('displays');
-    const displayResult = await poc.invoke('audience_display', {
-      index: monitors.length ? 0 : null,
+    const displayResult = await poc.invoke('slideshow_apply', {
+      displayIndex: monitors.length ? 0 : null,
       fullscreen: true,
     });
-    await sleep(600);
-    const swapResult = await poc.invoke('swap_windows');
-    await report({ assertions, monitors, displayResult, swapResult });
-    await poc.invoke('audience_display', { index: null, fullscreen: false });
+    check('slideshow apply returns checking', displayResult.phase === 'checking');
+    const untilSlideshow = async (
+      predicate: (state: Awaited<ReturnType<typeof slideshowState>>) => boolean,
+    ) => {
+      for (let i = 0; i < 35; i++) {
+        const current = await slideshowState();
+        if (predicate(current)) return current;
+        await sleep(100);
+      }
+      throw new Error('slideshow state timeout');
+    };
+    function slideshowState() {
+      return poc.invoke('slideshow_get');
+    }
+    const actual = await untilSlideshow(
+      (current) => current.busy === null && current.actual.visible === true,
+    );
+    await until(() => document.getElementById('slideshow-chip')?.dataset.phase === actual.phase);
+    await poc.action('toggleBlackout');
+    await until(() => document.getElementById('viewer')?.dataset.blackout === 'true');
+    check(
+      'blackout preserves presenter frame',
+      poc.getState().blackout &&
+        element('deck').isConnected &&
+        getComputedStyle(document.getElementById('blackout')!).display === 'none',
+    );
+    await poc.invoke('capture', { label: 'audience', name: 'blackout' });
+    await poc.action('toggleTimer');
+    const beforeEnd = poc.getState();
+    await poc.invoke('slideshow_end');
+    const ended = await untilSlideshow(
+      (current) => current.phase === 'hidden' && current.request === null,
+    );
+    await until(() => !poc.getState().blackout);
+    check(
+      'ending slideshow clears blackout and preserves page, clicks and timer',
+      ended.actual.visible === false &&
+        poc.getState().page === beforeEnd.page &&
+        poc.getState().clickIndex === beforeEnd.clickIndex &&
+        poc.getState().timer.startedAt === beforeEnd.timer.startedAt,
+    );
+    await poc.invoke('slideshow_apply', { displayIndex: null, fullscreen: false });
+    await untilSlideshow((current) => current.busy === null && current.actual.visible === true);
+    if (monitors.length > 1) {
+      await poc.invoke('slideshow_swap');
+      await untilSlideshow((current) => current.busy === null && current.actual.visible === true);
+    }
+    await report({ assertions, monitors, displayResult, actual, ended });
     await poc.action('selectDeck', 'bbb/bbb1');
     await rendered();
     await sleep(400);

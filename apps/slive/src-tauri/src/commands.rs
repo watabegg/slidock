@@ -1,11 +1,16 @@
 use serde::Serialize;
 use slive::config::ConfigWriteLock;
-use slive_core::{Controller, Deck, Input, NotesDocument, Session, SidecarNotes};
+use slive_core::{
+    Action, Controller, Deck, DeckSwitch, Input, NotesDocument, Session, SidecarNotes,
+    SwitchOutcome, UiError, UiErrorCode, ViewerRole,
+};
 use std::{collections::HashMap, fs, path::PathBuf, sync::Mutex};
 use tauri::{Emitter, Manager, WebviewWindow};
 
 pub(crate) struct Runtime {
-    controller: Mutex<Controller>,
+    pub(crate) controller: Mutex<Controller>,
+    pub(crate) slideshow: Mutex<crate::slideshow::Slideshow>,
+    pub(crate) presenter_window: Mutex<Option<crate::window::PresenterWindowState>>,
     viewer_origin: String,
     pub(crate) config_path: PathBuf,
     base_config_path: PathBuf,
@@ -30,6 +35,8 @@ impl Runtime {
     ) -> Self {
         Self {
             controller: Mutex::new(controller),
+            slideshow: Mutex::default(),
+            presenter_window: Mutex::default(),
             viewer_origin,
             config_path,
             base_config_path,
@@ -53,6 +60,7 @@ impl Runtime {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
     session: Session,
+    deck_switch: DeckSwitch,
     decks: Vec<Deck>,
     viewer_origin: String,
     notes_available: bool,
@@ -79,14 +87,14 @@ pub(crate) struct Display {
     y: i32,
     scale: f64,
 }
-fn require_window(window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn require_window(window: &WebviewWindow) -> Result<(), String> {
     if matches!(window.label(), "presenter" | "audience") {
         Ok(())
     } else {
         Err("command is restricted to native viewer windows".into())
     }
 }
-fn require_presenter(window: &WebviewWindow) -> Result<(), String> {
+pub(crate) fn require_presenter(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == "presenter" {
         Ok(())
     } else {
@@ -108,6 +116,7 @@ pub(crate) fn snapshot(
             .is_some();
     Ok(Snapshot {
         session: c.session.clone(),
+        deck_switch: c.deck_switch.clone(),
         decks: c.decks.clone(),
         viewer_origin: state.viewer_origin.clone(),
         notes_available,
@@ -142,25 +151,121 @@ pub(crate) fn transition(
     app: tauri::AppHandle,
     state: tauri::State<Runtime>,
     mut input: Input,
-) -> Result<Session, String> {
-    require_window(&window)?;
-    input.source = window.label().to_string(); // The client cannot impersonate another window.
-    let mut c = state.controller.lock().map_err(|e| e.to_string())?;
-    let changed = c.apply(input)?;
-    if changed {
-        app.emit("session", &c.session).map_err(|e| e.to_string())?;
-        println!("SESSION {}", serde_json::to_string(&c.session).unwrap());
+) -> Result<Session, UiError> {
+    require_window(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    input.source = window.label().to_string();
+    // Lock in the same order as slideshow operations.
+    let slideshow = state
+        .slideshow
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    let mut c = state
+        .controller
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    if matches!(input.action, Action::ToggleBlackout)
+        && slideshow.state.actual.visible != Some(true)
+    {
+        return Ok(c.session.clone());
+    }
+    if c.apply(input)? {
+        emit_session(&app, &c.session);
     }
     Ok(c.session.clone())
 }
+
+pub(crate) fn emit_session(app: &tauri::AppHandle, session: &Session) {
+    if let Err(error) = app.emit("session", session) {
+        eprintln!("session event: {error}");
+    }
+    println!("SESSION {}", serde_json::to_string(session).unwrap());
+}
+
+pub(crate) fn emit_switch(app: &tauri::AppHandle, switch: &DeckSwitch) {
+    if let Err(error) = app.emit("deck-switch", switch) {
+        eprintln!("deck-switch event: {error}");
+    }
+}
+
+#[tauri::command]
+pub(crate) fn deck_switch_request(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: tauri::State<Runtime>,
+    deck_id: String,
+) -> Result<DeckSwitch, UiError> {
+    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    let slideshow = state
+        .slideshow
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    let mut c = state
+        .controller
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    let id = c.request_deck(
+        &deck_id,
+        slideshow.state.phase != slive::slideshow_state::Phase::Hidden,
+    )?;
+    emit_switch(&app, &c.deck_switch);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        let state = app.state::<Runtime>();
+        if let Ok(mut c) = state.controller.lock() {
+            if c.expire_deck(id) {
+                emit_switch(&app, &c.deck_switch);
+            }
+        };
+    });
+    Ok(c.deck_switch.clone())
+}
+
+#[tauri::command]
+pub(crate) fn deck_switch_report(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: tauri::State<Runtime>,
+    request_id: u64,
+    outcome: SwitchOutcome,
+) -> Result<(), UiError> {
+    require_window(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    let role = if window.label() == "presenter" {
+        ViewerRole::Presenter
+    } else {
+        ViewerRole::Audience
+    };
+    let mut c = state
+        .controller
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    let revision = c.session.session_revision;
+    if c.report_deck(request_id, role, outcome) {
+        if c.session.session_revision != revision {
+            emit_session(&app, &c.session);
+        }
+        emit_switch(&app, &c.deck_switch);
+    }
+    Ok(())
+}
+
+pub(crate) fn note_error(message: String, fallback: UiErrorCode) -> UiError {
+    eprintln!("note operation: {message}");
+    slive::note_error_code(&message, fallback).into()
+}
+
 #[tauri::command]
 pub(crate) fn read_notes(
     window: WebviewWindow,
     state: tauri::State<Runtime>,
     deck_id: String,
     page: usize,
-) -> Result<NoteView, String> {
-    require_presenter(&window)?;
+) -> Result<NoteView, UiError> {
+    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    read_note(&state, deck_id, page)
+        .map_err(|message| note_error(message, UiErrorCode::NoteReadFailed))
+}
+
+fn read_note(state: &Runtime, deck_id: String, page: usize) -> Result<NoteView, String> {
     if state.remote_origin.is_some() {
         let (url, source_revision) = remote_note_identity(&state, &deck_id, page)?;
         let store = state.remote_notes.lock().map_err(|e| e.to_string())?;
@@ -197,8 +302,19 @@ pub(crate) fn save_notes(
     page: usize,
     expected_revision: String,
     text: String,
+) -> Result<String, UiError> {
+    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    save_note(&state, deck_id, page, expected_revision, text)
+        .map_err(|message| note_error(message, UiErrorCode::NoteSaveFailed))
+}
+
+fn save_note(
+    state: &Runtime,
+    deck_id: String,
+    page: usize,
+    expected_revision: String,
+    text: String,
 ) -> Result<String, String> {
-    require_presenter(&window)?;
     if state.remote_origin.is_some() {
         let (url, source_revision) = remote_note_identity(&state, &deck_id, page)?;
         let store = state.remote_notes.lock().map_err(|e| e.to_string())?;
@@ -237,15 +353,20 @@ pub(crate) fn save_notes(
     let revision = document.save(page, &expected_revision, &text)?;
     config.notes.insert(deck_id, document.mapping());
     use std::io::Write;
+    let metadata_error =
+        |error: &dyn std::fmt::Display| format!("notes saved but metadata update failed: {error}");
     let mut staged = tempfile::NamedTempFile::new_in(state.config_path.parent().unwrap())
-        .map_err(|e| format!("notes saved but metadata staging failed: {e}"))?;
+        .map_err(|e| metadata_error(&e))?;
     staged
-        .write_all(&serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+        .write_all(&serde_json::to_vec_pretty(&config).map_err(|e| metadata_error(&e))?)
+        .map_err(|e| metadata_error(&e))?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|e| metadata_error(&e))?;
     staged
         .persist(&state.config_path)
-        .map_err(|e| format!("notes saved but metadata replace failed: {e}"))?;
+        .map_err(|e| metadata_error(&e))?;
     if record {
         fs::write(evidence.join("notes-after.md"), document.source_bytes())
             .map_err(|e| e.to_string())?;
@@ -386,22 +507,6 @@ pub(crate) fn qa_control_url(window: WebviewWindow) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 #[tauri::command]
-pub(crate) fn swap_windows(window: WebviewWindow, app: tauri::AppHandle) -> Result<String, String> {
-    require_presenter(&window)?;
-    let audience = app
-        .get_webview_window("audience")
-        .ok_or("audience missing")?;
-    let p = window.outer_position().map_err(|e| e.to_string())?;
-    let a = audience.outer_position().map_err(|e| e.to_string())?;
-    window.set_position(a).map_err(|e| e.to_string())?;
-    audience.set_position(p).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "swap placement requested; presenter={:?}; audience={:?}",
-        window.outer_position(),
-        audience.outer_position()
-    ))
-}
-#[tauri::command]
 pub(crate) fn viewer_ready(window: WebviewWindow, report: serde_json::Value) -> Result<(), String> {
     require_window(&window)?;
     println!("VIEWER_READY {} {}", window.label(), report);
@@ -431,46 +536,9 @@ pub(crate) fn audience_exit_fullscreen(window: WebviewWindow) -> Result<(), Stri
     if window.label() != "audience" {
         return Err("audience command".into());
     }
-    window.set_fullscreen(false).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub(crate) fn audience_display(
-    window: WebviewWindow,
-    app: tauri::AppHandle,
-    index: Option<usize>,
-    fullscreen: bool,
-) -> Result<String, String> {
-    require_presenter(&window)?;
-    let audience = app
-        .get_webview_window("audience")
-        .ok_or("audience window missing")?;
-    audience.set_fullscreen(false).map_err(|e| e.to_string())?;
-    let move_result = if let Some(index) = index {
-        let monitors = window.available_monitors().map_err(|e| e.to_string())?;
-        let monitor = monitors
-            .get(index)
-            .ok_or("display disappeared or index is invalid")?;
-        audience
-            .set_position(*monitor.position())
-            .map(|_| "position request accepted".to_string())
-            .map_err(|e| e.to_string())
-    } else {
-        Ok("no position request".to_string())
-    };
-    // Wayland can reject placement. Fullscreen is still a useful independent request.
-    audience
-        .set_fullscreen(fullscreen)
-        .map_err(|e| e.to_string())?;
-    audience.show().map_err(|e| e.to_string())?;
-    let observed = audience
-        .outer_position()
-        .map(|p| format!("{},{}", p.x, p.y))
-        .unwrap_or_else(|e| format!("unavailable: {e}"));
-    Ok(format!(
-        "{}; fullscreen requested={fullscreen}; observed position={observed}",
-        move_result.unwrap_or_else(|e| format!("position rejected: {e}"))
-    ))
+    window.set_fullscreen(false).map_err(|e| e.to_string())?;
+    crate::slideshow::refresh(window.app_handle());
+    Ok(())
 }
 
 #[tauri::command]

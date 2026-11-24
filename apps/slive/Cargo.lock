@@ -3098,6 +3098,7 @@ name = "slive"
 version = "0.1.0"
 dependencies = [
  "cairo-rs",
+ "gtk",
  "libc",
  "reqwest",
  "serde",
@@ -3105,6 +3106,7 @@ dependencies = [
  "slive-core",
  "tauri",
  "tauri-build",
+ "tauri-runtime",
  "tempfile",
  "webkit2gtk",
 ]

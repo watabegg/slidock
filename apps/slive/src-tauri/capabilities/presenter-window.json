@@ -1,0 +1,6 @@
+{
+  "identifier": "presenter-window",
+  "description": "Local presenter title bar dragging and double-click",
+  "windows": ["presenter"],
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}

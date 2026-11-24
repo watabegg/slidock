@@ -93,9 +93,9 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(defaultUrl);
-  await page.locator('.deck-card').waitFor();
+  await page.locator('a.deck-card').waitFor();
   assert.equal(await page.locator('.home-hero').count(), 0);
-  assert.equal(await page.locator('.deck-card h3').textContent(), 'Web customization fixture');
+  assert.equal(await page.locator('a.deck-card h3').textContent(), 'Web customization fixture');
   const styles = await page.evaluate(() => ({
     background: getComputedStyle(document.documentElement).backgroundColor,
     color: getComputedStyle(document.documentElement).color,
@@ -104,18 +104,18 @@ try {
   }));
   assert.deepEqual(styles, {
     background: 'rgb(255, 255, 255)',
-    color: 'rgb(36, 37, 38)',
+    color: 'rgb(31, 36, 48)',
     width: '1200px',
     padding: '24px',
   });
-  await page.locator('.deck-card img').evaluate((img) => img.decode());
+  await page.locator('a.deck-card img').evaluate((img) => img.decode());
   await page.screenshot({ path: join(output, 'default-desktop.png'), fullPage: true });
   await page.getByRole('button', { name: 'category', exact: true }).click();
-  assert.equal(await page.locator('.deck-card').count(), 1);
-  await page.locator('.deck-card').click();
+  assert.equal(await page.locator('a.deck-card').count(), 1);
+  await page.locator('a.deck-card').click();
   await page.locator('.slidev-page[data-slidev-no="1"]').waitFor({ state: 'visible' });
-  await page.getByRole('link', { name: 'ホームへ戻る' }).click();
-  await page.locator('.deck-card').waitFor();
+  await page.getByRole('link', { name: 'ホームに戻る' }).click();
+  await page.locator('a.deck-card').waitFor();
   check('Default list, category filter, thumbnail, slide and return navigation work');
   await page.setViewportSize({ width: 390, height: 844 });
   check(
@@ -127,7 +127,7 @@ try {
 
   await page.route('**/catalog.json', (route) => route.fulfill({ json: { schemaVersion: 99 } }));
   await page.goto(defaultUrl);
-  await page.getByText(/資料一覧を読み込めませんでした/).waitFor();
+  await page.getByText(/資料一覧を取得できませんでした/).waitFor();
   check('Broken catalog produces the default localized error');
   await page.screenshot({ path: join(output, 'invalid-catalog.png') });
   await page.unroute('**/catalog.json');
@@ -136,7 +136,7 @@ try {
   );
   await page.goto(defaultUrl);
   await page.locator('.empty-library').waitFor();
-  assert.equal(await page.locator('.deck-card').count(), 0);
+  assert.equal(await page.locator('a.deck-card').count(), 0);
   check('Empty catalog renders empty state');
   await page.screenshot({ path: join(output, 'empty-catalog.png') });
   await page.unroute('**/catalog.json');
@@ -152,11 +152,14 @@ try {
   await page.screenshot({ path: join(output, 'custom-entry.png') });
   await page.getByRole('link', { name: 'Web customization fixture (2 pages)' }).click();
   await page.getByRole('link', { name: 'コレクションへ戻る', exact: true }).waitFor();
-  assert.equal(await page.locator('.slide-library-home').getAttribute('href'), '/?collection=1');
+  assert.equal(
+    await page.locator('nav > div > [data-slidock-home-link]:first-child').getAttribute('href'),
+    '/?collection=1',
+  );
   check('Custom deck navigation label and destination work');
 
   await page.goto(themedUrl);
-  await page.locator('.deck-card').waitFor();
+  await page.locator('a.deck-card').waitFor();
   assert.match(await page.locator('.brand').textContent(), /MY SLIDES/);
   await page.getByText('Custom Vue dependency', { exact: true }).waitFor();
   check('Custom Vue dependencies outside the entry directory avoid Slidev context injection');
@@ -178,7 +181,7 @@ try {
   );
   assert.equal(await page.locator('.library-footer').textContent(), 'Example team');
   await page.getByRole('button', { name: '登壇', exact: true }).click();
-  assert.equal(await page.locator('.deck-card').count(), 1);
+  assert.equal(await page.locator('a.deck-card').count(), 1);
   assert.equal(await page.locator('.section-heading h2').textContent(), '登壇');
   check(
     'Home title, description, logo visibility, links, footer, category labels and CSS overrides work',
@@ -221,7 +224,7 @@ try {
       .querySelector('.brand img')
       .getAttribute('src')
       .startsWith('data:image/svg+xml,');
-    const href = root.querySelector('.deck-card').getAttribute('href');
+    const href = root.querySelector('a.deck-card').getAttribute('href');
     mounted.unmount();
     mounted.unmount();
     const unmounted = root.childElementCount === 0;

@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = []
-desktop = ["dep:tauri", "dep:tauri-build", "dep:webkit2gtk", "dep:cairo-rs"]
+desktop = ["dep:tauri", "dep:tauri-runtime", "dep:tauri-build", "dep:webkit2gtk", "dep:cairo-rs", "dep:gtk"]
 
 [[bin]]
 name = "slive"
@@ -20,11 +20,14 @@ tempfile = "3"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
 tauri = { version = "2", default-features = false, features = ["wry", "custom-protocol"], optional = true }
 
+tauri-runtime = { version = "2", optional = true }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2", optional = true }
+gtk = { version = "0.18", optional = true }
 cairo-rs = { version = "0.18", features = ["png"], optional = true }
 
 [build-dependencies]

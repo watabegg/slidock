@@ -74,8 +74,8 @@ try {
   await page.addInitScript(() => localStorage.setItem('slidev-wake-lock', 'false'));
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(server.url);
-  await page.locator('.deck-card').first().waitFor();
-  assert.equal(await page.locator('.deck-card').count(), 2);
+  await page.locator('a.deck-card').first().waitFor();
+  assert.equal(await page.locator('a.deck-card').count(), 2);
   await page
     .locator('.deck-preview img')
     .evaluateAll((images) => images.forEach((image) => (image.loading = 'eager')));
@@ -170,7 +170,7 @@ try {
   checks.push(
     'Markdown hot-updates in place on page 2; home metadata and thumbnail revision update',
   );
-  assert.equal(await page.locator('.deck-card').count(), 1);
+  assert.equal(await page.locator('a.deck-card').count(), 1);
   assert.equal(
     await page.getByRole('button', { name: 'Default', exact: true }).getAttribute('aria-pressed'),
     'true',
@@ -238,8 +238,8 @@ try {
     });
     throw error;
   }
-  await slide.getByRole('link', { name: 'ホームへ戻る', exact: true }).click();
-  await slide.locator('.deck-card').first().waitFor();
+  await slide.getByRole('link', { name: 'ホームに戻る', exact: true }).click();
+  await slide.locator('a.deck-card').first().waitFor();
   checks.push('Different themes and encoded deck paths work, with return navigation');
 
   const topologySlide = await browser.newPage();
@@ -298,7 +298,9 @@ try {
   assert.equal(topologySocketClosed, 0);
   const nestedRoute = await fetch(new URL('Default/demo/child/1', server.url));
   assert.equal(nestedRoute.status, 200);
-  assert.match(await nestedRoute.text(), /navigation\.js/u);
+  const nestedHtml = await nestedRoute.text();
+  assert.match(nestedHtml, /id="slidock-slide-navigation"/u);
+  assert.doesNotMatch(nestedHtml, /navigation\.js/u);
   const nestedPage = await browser.newPage();
   await nestedPage.addInitScript(() => localStorage.setItem('slidev-wake-lock', 'false'));
   nestedPage.on('pageerror', (error) => errors.push(error.message));

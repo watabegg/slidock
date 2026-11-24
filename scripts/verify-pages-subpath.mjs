@@ -112,10 +112,10 @@ const count = ref(0);
   await page.goto(`${origin}${basePath}`);
   await page.getByRole('button', { name: 'Custom counter 0' }).click();
   await page.getByRole('button', { name: 'Custom counter 1' }).waitFor();
-  await page.locator('.deck-card').first().waitFor();
+  await page.locator('a.deck-card').first().waitFor();
   assert(requested.includes(`${origin}${basePath}catalog.json`));
   assert.equal(await page.locator('.brand').getAttribute('href'), basePath);
-  assert.equal(await page.locator('.deck-card').count(), 3);
+  assert.equal(await page.locator('a.deck-card').count(), 3);
   checks.push(
     'Vue mounts without main.ts, reactive state works, and useCatalog plus brand URLs follow the mount',
   );
@@ -130,8 +130,11 @@ const count = ref(0);
     await page.locator('.slidev-page[data-slidev-no="2"]').waitFor({ state: 'visible' });
     await page.reload();
     await page.locator('.slidev-page[data-slidev-no="2"]').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('.slide-library-home').getAttribute('href'), basePath);
-    await page.locator('.slide-library-home').click();
+    assert.equal(
+      await page.locator('nav > div > [data-slidock-home-link]:first-child').getAttribute('href'),
+      basePath,
+    );
+    await page.locator('nav > div > [data-slidock-home-link]:first-child').click();
     await page.getByRole('button', { name: 'Custom counter 0' }).waitFor();
   }
   checks.push(
@@ -161,7 +164,7 @@ const count = ref(0);
   server = createServer(empty.output);
   await new Promise((accept) => server.listen(0, '127.0.0.1', accept));
   await page.goto(`http://127.0.0.1:${server.address().port}${basePath}`);
-  await page.getByText('スライドがありません。', { exact: true }).waitFor();
+  await page.getByText('資料がありません', { exact: true }).waitFor();
   assert.equal(await page.locator('.brand').getAttribute('href'), basePath);
   assert.deepEqual(errors, []);
   assert.deepEqual(failedResponses, []);

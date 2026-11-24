@@ -266,6 +266,38 @@ async function verify(remoteOrigin, protocol, metadata) {
         nativeTheme,
       );
     }
+    const other = metadata.decks.find((deck) => deck.id !== state.deckId);
+    if (other) {
+      const before = state;
+      const candidate = {
+        ...before,
+        deckId: other.id,
+        revision: other.revision,
+        page: 1,
+        clickIndex: 0,
+        sessionRevision: revision++,
+      };
+      const prepared = await page.evaluate(async (next) => {
+        const controller = window.poc.controller;
+        const prior = controller.active;
+        const reportCount = window.poc.reports.length;
+        const outcome = await controller.prepare(next);
+        return (
+          outcome === 'ready' &&
+          controller.active === prior &&
+          window.poc.reports.length === reportCount &&
+          controller.standby.frame.id !== 'deck'
+        );
+      }, candidate);
+      check('cross-origin preparation waits for an explicit commit', prepared);
+      await page.evaluate((next) => window.poc.controller.update(next), candidate);
+      const report = await waitForRendered(candidate, 0);
+      check(
+        'cross-origin commit promotes the prepared document',
+        report.deckId === candidate.deckId,
+      );
+      state = candidate;
+    }
     const guards = await page.evaluate((remoteOrigin) => {
       const p = window.poc,
         c = p.controller,

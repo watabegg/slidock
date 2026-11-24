@@ -25,19 +25,19 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(origin);
-  await page.locator('.deck-card').first().waitFor();
+  await page.locator('a.deck-card').first().waitFor();
   const catalog = JSON.parse(await readFile(resolve(site, 'catalog.json')));
   check(
     'All decks are displayed',
-    (await page.locator('.deck-card').count()) === catalog.decks.length,
+    (await page.locator('a.deck-card').count()) === catalog.decks.length,
   );
   await page
-    .locator('.deck-card img')
+    .locator('a.deck-card img')
     .evaluateAll(async (images) => Promise.all(images.map((image) => image.decode())));
   check(
     'Real thumbnails loaded',
     await page
-      .locator('.deck-card img')
+      .locator('a.deck-card img')
       .evaluateAll((images) =>
         images.every((i) => i.naturalWidth === 1200 && i.naturalHeight === 675),
       ),
@@ -51,23 +51,25 @@ try {
   );
   await page.screenshot({ path: resolve(out, 'home-desktop.png'), fullPage: true });
   await page.getByRole('button', { name: 'aaa', exact: true }).click();
-  check('Category filter aaa', (await page.locator('.deck-card').count()) === 2);
+  check('Category filter aaa', (await page.locator('a.deck-card').count()) === 2);
   check(
     'Category contains only aaa',
     (
       await page
-        .locator('.deck-card')
+        .locator('a.deck-card')
         .evaluateAll((links) => links.map((link) => link.getAttribute('href')))
     ).every((href) => href.startsWith('/aaa/')),
   );
   await page.getByRole('button', { name: 'bbb', exact: true }).click();
-  check('Category filter bbb', (await page.locator('.deck-card').count()) === 2);
+  check('Category filter bbb', (await page.locator('a.deck-card').count()) === 2);
   await page.getByRole('button', { name: /すべて/ }).click();
   // Slidev keeps controls visible when the viewport is narrower than the slide aspect ratio.
   await page.setViewportSize({ width: 1440, height: 810 });
-  await page.locator('.deck-card').first().click();
+  await page.locator('a.deck-card').first().click();
   await page.locator('.slidev-page[data-slidev-no="1"]').waitFor({ state: 'visible' });
-  await page.locator('.slide-library-home').waitFor({ state: 'visible' });
+  await page
+    .locator('nav > div > [data-slidock-home-link]:first-child')
+    .waitFor({ state: 'visible' });
   await page.mouse.move(1400, 10);
   await page.waitForFunction(() => {
     const controls = document.querySelector('#slide-container nav')?.parentElement;
@@ -75,15 +77,15 @@ try {
   });
   check(
     'Home link persists while controls hide',
-    await page.locator('.slide-library-home').isVisible(),
+    await page.locator('nav > div > [data-slidock-home-link]:first-child').isVisible(),
   );
   check(
     'Home link has an accessible label',
-    (await page.getByRole('link', { name: 'ホームへ戻る' }).count()) === 1,
+    (await page.getByRole('link', { name: 'ホームに戻る' }).count()) === 1,
   );
   await page.screenshot({ path: resolve(out, 'slide-home-link.png') });
-  await page.locator('.slide-library-home').click();
-  await page.locator('.deck-card').first().waitFor();
+  await page.locator('nav > div > [data-slidock-home-link]:first-child').click();
+  await page.locator('a.deck-card').first().waitFor();
   check('Home link returns to library', new URL(page.url()).pathname === '/');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: resolve(out, 'home-mobile.png'), fullPage: true });
@@ -93,11 +95,14 @@ try {
   );
   await page.goto(`${origin}/aaa/aaa1/2`);
   await page.locator('.slidev-page[data-slidev-no="2"]').waitFor({ state: 'visible' });
-  check('Deep route home link visible', await page.locator('.slide-library-home').isVisible());
+  check(
+    'Deep route home link visible',
+    await page.locator('nav > div > [data-slidock-home-link]:first-child').isVisible(),
+  );
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.mouse.move(400, 978);
-  await page.locator('.slide-library-home').click();
-  await page.locator('.deck-card').first().waitFor();
+  await page.locator('nav > div > [data-slidock-home-link]:first-child').click();
+  await page.locator('a.deck-card').first().waitFor();
   check('Deep route link returns to library', new URL(page.url()).pathname === '/');
   await page.goto(`${origin}/aaa/aaa1/1?embedded=true&labThumbnail=true`);
   await page.locator('.slidev-page[data-slidev-no="1"]').waitFor({ state: 'visible' });

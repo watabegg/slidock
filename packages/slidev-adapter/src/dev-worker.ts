@@ -2,6 +2,7 @@ import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Server } from 'node:http';
 import { resolveRuntime } from './runtime.js';
+import { patchNavControls } from './nav-controls.js';
 import {
   compileContract,
   patchSlidevImageImports,
@@ -15,9 +16,10 @@ const input = JSON.parse(process.argv[2]) as {
   entry: string;
   theme: string;
   base: string;
+  homeLink?: string;
   viteCacheDir: string;
 };
-const { api, cliRequire } = await resolveRuntime(input.dependencyRoot);
+const { api, cliRequire, clientVersion } = await resolveRuntime(input.dependencyRoot);
 const { watch } = await import(pathToFileURL(cliRequire.resolve('chokidar')).href);
 if (typeof api.createServer !== 'function')
   throw new Error('Slidev createServer API is unavailable');
@@ -69,6 +71,20 @@ async function start() {
       base: input.base,
       cacheDir: input.viteCacheDir,
       plugins: [
+        {
+          name: 'slidock:nav-controls',
+          enforce: 'pre',
+          transform(code: string, id: string) {
+            if (!input.homeLink) return;
+            return patchNavControls({
+              code,
+              id,
+              clientRoot: options.clientRoot,
+              clientVersion,
+              homeLink: input.homeLink,
+            });
+          },
+        },
         {
           name: 'slidock:relative-images',
           enforce: 'pre',

@@ -21,7 +21,32 @@ class FakeFrame {
     this.src = '';
     this.listeners = new Map();
     this.messages = [];
+    this.children = [];
+    this.attrs = new Map();
+    this.classes = new Set();
+    this.classList = {
+      add: (value) => this.classes.add(value),
+      remove: (value) => this.classes.delete(value),
+    };
     this.contentWindow = { postMessage: (...message) => this.messages.push(message) };
+  }
+
+  cloneNode() {
+    return new FakeFrame(this.id);
+  }
+
+  removeAttribute(name) {
+    this.attrs.delete(name);
+    if (name === 'src') this.src = '';
+    if (name === 'id') this.id = '';
+  }
+
+  setAttribute(name, value) {
+    this.attrs.set(name, value);
+  }
+
+  after(frame) {
+    this.children.push(frame);
   }
 
   addEventListener(name, callback) {
@@ -49,6 +74,7 @@ function createController({ decks = [] } = {}) {
   const context = vm.createContext({
     URL,
     URLSearchParams,
+    document: { activeElement: null },
     location: { origin: 'tauri://localhost' },
     performance: { now: () => 12 },
     window,
@@ -210,4 +236,84 @@ test('Escape is accepted only from the active authenticated slide, never preview
   controller.message(event);
   assert.equal(escapes, 1);
   assert.equal(controller.latest.page, 1);
+});
+
+function readyEvent(frame, session, token) {
+  return {
+    source: frame.contentWindow,
+    origin: 'https://slides.example.test',
+    data: {
+      nativeBridgeReady: {
+        deckId: session.deckId,
+        protocolVersion: 1,
+        documentToken: token,
+        mount: new URL(frame.src).searchParams.get('nativeMount'),
+      },
+    },
+  };
+}
+
+test('prepare keeps the active frame and promotes a validated candidate only on commit', async () => {
+  const { controller, frame } = createController();
+  const initial = state();
+  controller.update(initial);
+  const candidate = state({ deckId: 'course/topic-two', sessionRevision: 2 });
+  const preparation = controller.prepare(candidate);
+  const spare = controller.standby.frame;
+  assert.equal(controller.active.frame, frame);
+  assert.equal(frame.id, 'deck');
+  assert.equal(spare.classes.has('native-standby'), true);
+  const ready = readyEvent(spare, candidate, 'candidate-token');
+  controller.message(ready);
+  const report = reportFor({
+    deckId: candidate.deckId,
+    sessionRevision: 2,
+    url: 'https://slides.example.test/course/topic-two/1',
+    documentToken: 'candidate-token',
+  });
+  controller.message({ ...ready, data: { nativeRendered: { ...report, sessionRevision: 1 } } });
+  assert.equal(controller.stats.acknowledgements, 0);
+  controller.message({ ...ready, data: { nativeRendered: report } });
+  assert.equal(await preparation, 'ready');
+  assert.equal(controller.active.frame, frame);
+  assert.equal(controller.stats.swaps, 0);
+  controller.update(candidate);
+  assert.equal(controller.active.frame, spare);
+  assert.equal(spare.id, 'deck');
+  assert.equal(controller.stats.swaps, 1);
+});
+
+test('failed and superseded preparations leave the active session and reject the old mount', async () => {
+  const { controller, frame } = createController();
+  const initial = state();
+  controller.update(initial);
+  const candidate = state({ deckId: 'course/topic-two', sessionRevision: 2 });
+  const replaced = controller.prepare(candidate);
+  const spare = controller.standby.frame;
+  const oldReady = readyEvent(spare, candidate, 'first-token');
+  const replacement = controller.prepare(candidate);
+  assert.equal(await replaced, 'cancelled');
+  assert.notEqual(
+    oldReady.data.nativeBridgeReady.mount,
+    new URL(spare.src).searchParams.get('nativeMount'),
+  );
+  controller.message(oldReady);
+  assert.equal(controller.standby.token, null);
+  const current = readyEvent(spare, candidate, 'second-token');
+  controller.message(current);
+  controller.message({
+    ...current,
+    data: {
+      nativeFailure: {
+        message: 'fixture failure',
+        mount: current.data.nativeBridgeReady.mount,
+        documentToken: 'second-token',
+      },
+    },
+  });
+  assert.equal(await replacement, 'failed');
+  controller.discardPreparation();
+  assert.equal(spare.src, '');
+  assert.equal(controller.active.frame, frame);
+  assert.equal(controller.latest.deckId, initial.deckId);
 });

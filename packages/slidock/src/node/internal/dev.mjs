@@ -15,6 +15,7 @@ import {
   resolveFrontendVue,
 } from './frontend-entry.mjs';
 import { injectHomeConfig, injectSiteBase } from './home-config.mjs';
+import { injectSlideNavigationConfig } from './slide-navigation-config.mjs';
 import { waitForRenderedSlide } from './thumbnails.mjs';
 
 const prefix = '/__slidock_dev/';
@@ -75,7 +76,13 @@ function configForDeck(config, deck) {
 
 function runtimeKey(config, deck) {
   const profile = configForDeck(config, deck);
-  return JSON.stringify([deck.id, deck.entry, profile.theme, profile.dependencyRoot]);
+  return JSON.stringify([
+    deck.id,
+    deck.entry,
+    profile.theme,
+    profile.dependencyRoot,
+    config.frontendRoot,
+  ]);
 }
 
 function catalogInput(deck) {
@@ -103,7 +110,11 @@ async function createBackend(config, deck) {
   };
   const [snapshot, theme] = await Promise.all([readDevDeck(options), readThemeLabel(profile)]);
   const base = withBasePath(config.basePath, `/${deck.id}/`);
-  const server = await startSlidevDev({ ...options, base });
+  const server = await startSlidevDev({
+    ...options,
+    base,
+    homeLink: join(config.frontendRoot, 'SlideHomeLink.vue'),
+  });
   return {
     ...deck,
     base,
@@ -149,7 +160,7 @@ function writeNotFound(response) {
   response.end('Not found');
 }
 
-function proxyHttp(request, response, deck, basePath) {
+function proxyHttp(request, response, deck, basePath, navigation) {
   const target = new URL(deck.server.origin);
   const upstream = httpRequest({
     hostname: target.hostname,
@@ -170,12 +181,11 @@ function proxyHttp(request, response, deck, basePath) {
       incoming.on('data', (chunk) => chunks.push(chunk));
       incoming.on('end', () => {
         let html = Buffer.concat(chunks).toString();
-        if (!/<meta\b(?=[^>]*\bname=["']slidock-base["'])/iu.test(html))
-          html = injectSiteBase(html, basePath);
-        html = html.replace(
-          /<\/body\s*>/iu,
-          `<script type="module" src="${withBasePath(basePath, `${prefix}navigation.js`)}"></script></body>`,
-        );
+        if (html.includes('</head>')) {
+          if (!/<meta\b(?=[^>]*\bname=["']slidock-base["'])/iu.test(html))
+            html = injectSiteBase(html, basePath);
+          html = injectSlideNavigationConfig(html, navigation);
+        }
         delete headers['content-length'];
         delete headers['transfer-encoding'];
         delete headers['content-encoding'];
@@ -647,11 +657,6 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
                   localPath.startsWith('/covers/')
                 ) {
                   await serveThumbnail(url, response, localPath);
-                } else if (localPath === `${prefix}navigation.js`) {
-                  response.setHeader('content-type', 'text/javascript');
-                  response.end(
-                    `import { mountNavigation } from ${JSON.stringify(withBasePath(basePath, asFsUrl(join(config.frontendRoot, 'navigation.ts'))))};\nmountNavigation(${JSON.stringify(config.navigation)});`,
-                  );
                 } else if (localPath === '/' || localPath === '/index.html') {
                   const baseHtml = `<!doctype html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Slidock</title><link rel="icon" href="${asFsUrl(join(config.frontendRoot, 'assets/slidock.svg'))}"></head><body><div id="app"></div><script type="module" src="${frontendEntryId}"></script><script type="module" src="${prefix}catalog.js"></script></body></html>`;
                   const html = injectHomeConfig(injectSiteBase(baseHtml, basePath), config.home);
@@ -659,7 +664,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
                   response.end(await server.transformIndexHtml(basePath, html));
                 } else {
                   const deck = resolveDeckRoute(localPath, backends);
-                  if (deck) proxyHttp(request, response, deck, basePath);
+                  if (deck) proxyHttp(request, response, deck, basePath, config.navigation);
                   else if (isUnknownSlidePage(localPath)) writeNotFound(response);
                   else next();
                 }

@@ -53,7 +53,7 @@ try {
   assert.equal(await page.locator('.my-slide-card').count(), 1);
   await page.locator('.my-slide-card').click();
   await page.locator('.slidev-page[data-slidev-no="1"]').waitFor({ state: 'visible' });
-  await page.getByRole('link', { name: 'ホームへ戻る', exact: true }).click();
+  await page.getByRole('link', { name: 'ホームに戻る', exact: true }).click();
   await page.locator('.my-slide-card').first().waitFor();
   checks.push(
     'A consumer Vue SFC imports public components/composable, customizes a card slot and navigates to a slide and back',

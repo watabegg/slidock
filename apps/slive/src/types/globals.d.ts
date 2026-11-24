@@ -1,3 +1,4 @@
+import type { DeckSwitch, PresenterWindowState, ResizeEdge, SlideshowState } from '../contract';
 import type {
   NativeTheme as ContractNativeTheme,
   NativePreferences as ContractNativePreferences,
@@ -53,6 +54,7 @@ declare global {
 
   interface NativeSnapshot {
     session: NativeSession;
+    deckSwitch: DeckSwitch;
     decks: NativeDeck[];
     viewerOrigin: string;
     notesAvailable: boolean;
@@ -100,12 +102,21 @@ declare global {
       result: string | void;
     };
     displays: { args: undefined; result: NativeDisplay[] };
-    swap_windows: { args: undefined; result: string };
     audience_exit_fullscreen: { args: undefined; result: void };
-    audience_display: {
-      args: { index: number | null; fullscreen: boolean };
-      result: string;
+    deck_switch_request: { args: { deckId: string }; result: DeckSwitch };
+    deck_switch_report: { args: { requestId: number; outcome: 'ready' | 'failed' }; result: void };
+    slideshow_get: { args: undefined; result: SlideshowState };
+    slideshow_apply: {
+      args: { displayIndex: number | null; fullscreen: boolean };
+      result: SlideshowState;
     };
+    slideshow_swap: { args: undefined; result: SlideshowState };
+    slideshow_end: { args: undefined; result: SlideshowState };
+    presenter_window_get: { args: undefined; result: PresenterWindowState };
+    presenter_window_minimize: { args: undefined; result: void };
+    presenter_window_toggle_maximize: { args: undefined; result: void };
+    presenter_window_start_resize: { args: { edge: ResizeEdge }; result: void };
+    app_exit: { args: undefined; result: void };
   }
 
   type NativeTauriInvoke = <Command extends keyof NativeCommandMap>(
@@ -121,11 +132,18 @@ declare global {
     payload: Payload;
   }
 
-  type NativeTauriListen = <Event extends 'session' | 'appearance'>(
+  interface NativeEvents {
+    session: NativeSession;
+    appearance: NativeTheme;
+    'deck-switch': DeckSwitch;
+    'slideshow-state': SlideshowState;
+    'presenter-window-state': PresenterWindowState;
+    'presenter-close-requested': null;
+  }
+
+  type NativeTauriListen = <Event extends keyof NativeEvents>(
     event: Event,
-    handler: (
-      event: NativeTauriEvent<Event extends 'session' ? NativeSession : NativeTheme>,
-    ) => void,
+    handler: (event: NativeTauriEvent<NativeEvents[Event]>) => void,
   ) => Promise<() => void>;
 
   interface NativeFrameStats {
@@ -147,6 +165,8 @@ declare global {
   interface NativeFrameControllerInstance {
     readonly stats: NativeFrameStats;
     update(state: NativeSession): void;
+    prepare(state: NativeSession): Promise<'ready' | 'failed' | 'cancelled'>;
+    discardPreparation(): void;
     message(event: MessageEvent<unknown>): boolean;
   }
 

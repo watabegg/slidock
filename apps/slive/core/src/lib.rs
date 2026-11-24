@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 
+mod deck_switch;
 pub mod sidecar_notes;
+pub use deck_switch::{DeckSwitch, SwitchOutcome, UiError, UiErrorCode, ViewerRole};
 pub use sidecar_notes::{SidecarNote, SidecarNotes};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -66,6 +68,10 @@ pub struct Controller {
     pub decks: Vec<Deck>,
     pub session: Session,
     seen: HashMap<String, u64>,
+    pub deck_switch: DeckSwitch,
+    switch_ready: Vec<ViewerRole>,
+    cancelled_revision: Option<u64>,
+    pub has_opened_deck: bool,
 }
 impl Controller {
     pub fn new(decks: Vec<Deck>) -> Result<Self, String> {
@@ -85,18 +91,25 @@ impl Controller {
             },
             decks,
             seen: HashMap::new(),
+            deck_switch: DeckSwitch::Idle { request_id: 0 },
+            switch_ready: Vec::new(),
+            cancelled_revision: None,
+            has_opened_deck: false,
         })
     }
-    pub fn apply(&mut self, input: Input) -> Result<bool, String> {
+    pub fn apply(&mut self, input: Input) -> Result<bool, UiError> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
+            .map_err(|_| UiErrorCode::Unavailable)?
             .as_millis() as u64;
         self.apply_at(input, now)
     }
-    pub fn apply_at(&mut self, input: Input, now: u64) -> Result<bool, String> {
+    pub fn apply_at(&mut self, input: Input, now: u64) -> Result<bool, UiError> {
         if !matches!(input.source.as_str(), "presenter" | "audience") {
-            return Err("unknown input source".into());
+            return Err(UiErrorCode::InvalidRequest.into());
+        }
+        if matches!(input.action, Action::SelectDeck(_)) {
+            return Err(UiErrorCode::InvalidRequest.into());
         }
         if self
             .seen
@@ -106,7 +119,7 @@ impl Controller {
             return Ok(false);
         }
         self.seen.insert(input.source, input.sequence);
-        if input.editing {
+        if input.editing || self.deck_switch.is_pending() {
             return Ok(false);
         }
         let before = self.session.clone();
@@ -141,23 +154,12 @@ impl Controller {
                 }
             }
             Action::ResetTimer => self.session.timer = Timer::default(),
-            Action::SelectDeck(id) => {
-                let deck = self
-                    .decks
-                    .iter()
-                    .find(|d| d.id == id)
-                    .ok_or("deck is not in bundled registry")?;
-                self.session.deck_id = deck.id.clone();
-                self.session.revision = deck.revision.clone();
-                self.session.page = 1;
-                self.session.click_index = 0;
-                self.session.blackout = false;
-            }
+            Action::SelectDeck(_) => unreachable!("selection uses a prepared deck"),
         }
         if before == self.session {
             return Ok(false);
         }
-        self.session.session_revision += 1;
+        self.advance_revision();
         Ok(true)
     }
 }
@@ -358,14 +360,50 @@ mod tests {
         assert_eq!(c.session.session_revision, 0);
         c.apply(input(3, Action::ToggleBlackout)).unwrap();
         assert!(c.session.blackout);
-        c.apply(input(4, Action::SelectDeck("bbb/bbb1".into())))
-            .unwrap();
-        assert_eq!(c.session.deck_id, "bbb/bbb1");
-        assert!(!c.session.blackout);
-        assert!(
-            c.apply(input(5, Action::SelectDeck("unknown".into())))
-                .is_err()
+        assert_eq!(
+            c.apply(input(4, Action::SelectDeck("bbb/bbb1".into()))),
+            Err(UiErrorCode::InvalidRequest.into())
         );
+        let previous = c.session.clone();
+        let request = c.request_deck("bbb/bbb1", true).unwrap();
+        assert!(!c.apply(input(5, Action::Next)).unwrap());
+        assert!(!c.report_deck(request, ViewerRole::Presenter, SwitchOutcome::Ready));
+        assert_eq!(c.session, previous);
+        assert!(c.report_deck(request, ViewerRole::Audience, SwitchOutcome::Ready));
+        assert_eq!(c.session.deck_id, "bbb/bbb1");
+        assert_eq!(c.session.session_revision, previous.session_revision + 1);
+        assert!(!c.session.blackout);
+    }
+
+    #[test]
+    fn deck_failure_timeout_and_cancellation_preserve_the_committed_session() {
+        let mut c = ctrl();
+        c.apply_at(input(1, Action::ToggleTimer), 100).unwrap();
+        c.apply(input(2, Action::ToggleBlackout)).unwrap();
+        let previous = c.session.clone();
+        let old = c.request_deck("bbb/bbb1", true).unwrap();
+        let new = c.request_deck("bbb/bbb1", false).unwrap();
+        assert!(!c.expire_deck(old));
+        assert!(!c.report_deck(old, ViewerRole::Presenter, SwitchOutcome::Ready));
+        assert!(!c.report_deck(new, ViewerRole::Audience, SwitchOutcome::Ready));
+        assert!(c.report_deck(new, ViewerRole::Presenter, SwitchOutcome::Failed));
+        assert!(
+            matches!(c.deck_switch, DeckSwitch::Failed { error, .. } if error.code == UiErrorCode::DeckLoadFailed)
+        );
+        let next = c.request_deck("bbb/bbb1", false).unwrap();
+        assert!(c.expire_deck(next));
+        assert!(
+            matches!(c.deck_switch, DeckSwitch::Failed { error, .. } if error.code == UiErrorCode::DeckTimeout)
+        );
+        let cancelled = c.request_deck("bbb/bbb1", false).unwrap();
+        assert!(c.cancel_deck());
+        assert!(!c.report_deck(cancelled, ViewerRole::Presenter, SwitchOutcome::Ready));
+        assert_eq!(c.session, previous);
+        assert!(c.clear_blackout());
+        assert_eq!(c.session.session_revision, previous.session_revision + 2);
+        assert_eq!(c.session.timer, previous.timer);
+        assert_eq!(c.session.page, previous.page);
+        assert!(!c.clear_blackout());
     }
     #[test]
     fn independent_window_sequences_do_not_duplicate_echoes() {

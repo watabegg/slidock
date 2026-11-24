@@ -11,6 +11,7 @@ export async function startSlidevDev(options: {
   entry: string;
   theme: string;
   base: string;
+  homeLink?: string;
 }) {
   // Vite otherwise shares its optimizeDeps cache across Slidev child processes
   // using the same dependency root. The parent owns this temporary cache so it

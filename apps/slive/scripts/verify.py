@@ -59,16 +59,22 @@ finally:
             process.kill()
             process.wait(timeout=5)
 
-startup = next((json.loads(line.removeprefix('STARTUP_WINDOWS '))
-                for line in args.log.read_text(errors='replace').splitlines()
-                if line.startswith('STARTUP_WINDOWS ')), None)
+def startup_record(prefix):
+    return next((json.loads(line.removeprefix(prefix))
+                 for line in args.log.read_text(errors='replace').splitlines()
+                 if line.startswith(prefix)), None)
+
+
+startup = startup_record('STARTUP_WINDOWS ')
+decorations = startup_record('WINDOW_DECORATIONS ')
 startup_ok = startup == {'presenterVisible': True, 'audienceVisible': False}
+decorations_ok = decorations == {'presenter': False, 'audience': True}
 unchanged = all(source.read_bytes() == before for source, before in original.items())
-result = {'startupWindows': startup, 'startupPassed': startup_ok, 'qa': qa, 'error': error, 'sourceRestored': unchanged, 'sourceSHA256': {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}, 'log': str(args.log)}
+result = {'startupWindows': startup, 'startupPassed': startup_ok, 'windowDecorations': decorations, 'qa': qa, 'error': error, 'sourceRestored': unchanged, 'sourceSHA256': {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}, 'log': str(args.log)}
 if (args.config.parent / 'notes-before.md').exists() and (args.config.parent / 'notes-after.md').exists():
     with (root / 'artifacts/notes-save.diff').open('w') as diff:
         subprocess.run(['git', 'diff', '--no-index', str(args.config.parent / 'notes-before.md'), str(args.config.parent / 'notes-after.md')], stdout=diff, check=False)
 args.log.with_suffix('.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
 print(json.dumps(result, ensure_ascii=False, indent=2))
-passed = startup_ok and qa is not None and qa.get('complete') is True and all(item['pass'] for item in qa.get('assertions', [])) and unchanged
+passed = startup_ok and decorations_ok and qa is not None and qa.get('complete') is True and all(item['pass'] for item in qa.get('assertions', [])) and unchanged
 raise SystemExit(0 if passed else 1)

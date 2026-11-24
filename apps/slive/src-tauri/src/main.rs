@@ -1,4 +1,6 @@
 mod commands;
+mod slideshow;
+mod window;
 
 use commands::Runtime;
 use slive::{
@@ -8,7 +10,7 @@ use slive::{
 };
 use slive_core::Controller;
 use std::{collections::HashMap, path::PathBuf};
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const DECK_BRIDGE: &str = include_str!("../../dist/deck-bridge.js");
 
@@ -113,18 +115,51 @@ fn main() {
             commands::snapshot,
             commands::catalog_page,
             commands::transition,
+            commands::deck_switch_request,
+            commands::deck_switch_report,
             commands::read_notes,
             commands::save_notes,
             commands::viewer_ready,
             commands::capture,
-            commands::swap_windows,
             commands::qa_audience_next,
             commands::qa_reopen_notes,
             commands::qa_control_url,
             commands::displays,
             commands::audience_exit_fullscreen,
-            commands::audience_display
+            slideshow::slideshow_get,
+            slideshow::slideshow_apply,
+            slideshow::slideshow_swap,
+            slideshow::slideshow_end,
+            window::presenter_window_get,
+            window::presenter_window_minimize,
+            window::presenter_window_toggle_maximize,
+            window::presenter_window_start_resize,
+            window::app_exit,
         ])
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } if window.label() == "presenter" => {
+                    api.prevent_close();
+                    let _ = app.emit_to("presenter", "presenter-close-requested", ());
+                }
+                WindowEvent::CloseRequested { api, .. } if window.label() == "audience" => {
+                    api.prevent_close();
+                    if let Err(error) = slideshow::end(app) {
+                        eprintln!("slideshow close: {:?}", error.code);
+                    }
+                }
+                WindowEvent::Moved(_)
+                | WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. } => {
+                    if window.label() == "presenter" {
+                        window::refresh(app);
+                    }
+                    slideshow::refresh(app);
+                }
+                _ => {}
+            }
+        })
         .setup(move |app| {
             let runtime = app.state::<Runtime>();
             if runtime.remote_origin.is_some() {
@@ -151,6 +186,7 @@ fn main() {
             .title("Slive")
             .icon(tauri::include_image!("icons/128x128@2x.png"))?
             .theme(theme)
+            .decorations(false)
             .inner_size(1180., 820.)
             .build()?;
             let audience = WebviewWindowBuilder::new(
@@ -161,11 +197,32 @@ fn main() {
             .title("Slive")
             .icon(tauri::include_image!("icons/128x128@2x.png"))?
             .theme(theme)
-            // Keep the viewer ready without opening a projection before the user asks.
+            // Keep the viewer ready until the user starts the slideshow.
             .visible(false)
             .focused(false)
             .inner_size(960., 600.)
             .build()?;
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::*;
+                let handle = app.handle().clone();
+                presenter
+                    .gtk_window()?
+                    .connect_window_state_event(move |_, _| {
+                        window::refresh(&handle);
+                        gtk::glib::Propagation::Proceed
+                    });
+                let handle = app.handle().clone();
+                audience
+                    .gtk_window()?
+                    .connect_window_state_event(move |_, _| {
+                        // GTK processes the window state change after this signal.
+                        let next = handle.clone();
+                        gtk::glib::idle_add_local_once(move || slideshow::refresh(&next));
+                        gtk::glib::Propagation::Proceed
+                    });
+            }
+            slideshow::start_observing(app.handle().clone());
             // Local HTTPS test fixture only: pin one supplied certificate to
             // localhost, without changing OS trust or normal launch TLS policy.
             #[cfg(target_os = "linux")]
@@ -197,6 +254,13 @@ fn main() {
                     serde_json::json!({
                         "presenterVisible": presenter.is_visible()?,
                         "audienceVisible": audience.is_visible()?,
+                    })
+                );
+                println!(
+                    "WINDOW_DECORATIONS {}",
+                    serde_json::json!({
+                        "presenter": presenter.is_decorated()?,
+                        "audience": audience.is_decorated()?,
                     })
                 );
                 let handle = app.handle().clone();
