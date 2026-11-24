@@ -160,7 +160,7 @@ fn refresh_inner(app: &tauri::AppHandle, force: bool) {
         .is_some_and(|deadline| Instant::now() >= deadline);
     if slideshow.state.busy == Some(Operation::End) {
         if actual.visible == Some(false) || expired {
-            finish_end(app, &runtime, &mut slideshow, actual);
+            finish_end(app, &runtime, &mut slideshow, actual, false);
         } else {
             slideshow.state.actual = actual;
         }
@@ -260,8 +260,8 @@ fn begin(
         let previous = slideshow.state.clone();
         slideshow.state.observe(observe(audience), true);
         slideshow.state.error = Some(UiErrorCode::DisplayFailed.into());
+        slideshow.state.failed_operation = Some(operation);
         emit(app, slideshow, &previous);
-        return Err(UiErrorCode::DisplayFailed.into());
     }
     Ok(slideshow.state.clone())
 }
@@ -352,6 +352,7 @@ fn finish_end(
     runtime: &Runtime,
     slideshow: &mut Slideshow,
     actual: Actual,
+    hide_failed: bool,
 ) {
     let hidden = actual.visible == Some(false);
     if hidden {
@@ -361,7 +362,7 @@ fn finish_end(
             }
         }
     }
-    slideshow.state.finish_end(actual, !hidden);
+    slideshow.state.finish_end(actual, hide_failed || !hidden);
     slideshow.deadline = None;
 }
 
@@ -393,13 +394,15 @@ pub(crate) fn end(app: &tauri::AppHandle) -> Result<SlideshowState, UiError> {
     let result = audience.hide();
     let actual = observe(&audience);
     if result.is_err() || actual.visible == Some(false) {
-        finish_end(app, &runtime, &mut slideshow, actual);
+        finish_end(app, &runtime, &mut slideshow, actual, result.is_err());
     } else {
         slideshow.state.busy = Some(Operation::End);
         slideshow.deadline = Some(Instant::now() + CHECK_LIMIT);
     }
     emit(app, &mut slideshow, &previous);
-    result.map_err(display_failed)?;
+    if let Err(error) = result {
+        eprintln!("slideshow hide: {error}");
+    }
     Ok(slideshow.state.clone())
 }
 

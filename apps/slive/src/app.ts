@@ -1,26 +1,13 @@
 import { mountAppearance, mountSettings } from './settings';
 import { mountLibrary } from './library';
+import { renderLibrary } from './library-view';
+import { mountPresenterView, renderPresenter, renderTime } from './presenter-view';
 import { acceptsSwitch, initialDeckSwitch, nextPreview } from './deck-switch';
 import { initialSlideshow, slideshowActions } from './slideshow';
 import { initialWindowState, resizeEdge } from './window-state';
 import { LeaveGuard } from './leave-guard';
 import { NoteDrafts } from './note-drafts';
-import type {
-  DeckSwitch,
-  LibraryViewModel,
-  NextPreview,
-  PresenterViewModel,
-  SlideshowState,
-  UiError,
-  UiErrorCode,
-} from './contract';
-
-type Views = {
-  mountPresenterView(): void;
-  renderPresenter(vm: PresenterViewModel): void;
-  renderTime(elapsedText: string, clockText: string): void;
-  renderLibrary(vm: LibraryViewModel): void;
-};
+import type { DeckSwitch, NextPreview, SlideshowState, UiError, UiErrorCode } from './contract';
 
 const codes: ReadonlySet<string> = new Set<UiErrorCode>([
   'forbidden',
@@ -52,13 +39,12 @@ function uiError(cause: unknown): UiError {
   return { code: 'unavailable' };
 }
 
-export async function mountApp(views: Views): Promise<void> {
+async function mountApp(): Promise<void> {
   const role =
     new URLSearchParams(location.search).get('role') === 'audience' ? 'audience' : 'presenter';
   const presenter = role === 'presenter';
   document.body.classList.add(role);
   let homeOpen = presenter;
-  document.body.classList.toggle('library-open', homeOpen);
 
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -102,7 +88,7 @@ export async function mountApp(views: Views): Promise<void> {
     const note = notes!.state;
     const can = slideshowActions(slideshow, opened, pending, displays.length);
     library?.update(opened ? state.deckId : null, pending ? currentSwitch.deckId : null);
-    views.renderPresenter({
+    renderPresenter({
       screen: homeOpen ? 'library' : 'presenter',
       window: windowState,
       deck: opened ? { id: state.deckId, title: title(state.deckId) } : null,
@@ -159,7 +145,7 @@ export async function mountApp(views: Views): Promise<void> {
       nextFrames?.update({ ...state, page: preview.page, clickIndex: preview.clickIndex });
   }
 
-  function renderTime(): void {
+  function updateTime(): void {
     if (!presenter || !state) return;
     const now = new Date();
     const pad = (number: number) => String(number).padStart(2, '0');
@@ -167,7 +153,7 @@ export async function mountApp(views: Views): Promise<void> {
       state.timer.elapsedMs +
       (state.timer.startedAt === null ? 0 : Math.max(0, now.getTime() - state.timer.startedAt));
     const seconds = Math.floor(elapsed / 1000);
-    views.renderTime(
+    renderTime(
       `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`,
       `${pad(now.getHours())}:${pad(now.getMinutes())}`,
     );
@@ -192,9 +178,6 @@ export async function mountApp(views: Views): Promise<void> {
 
   function showHome(open: boolean): void {
     homeOpen = open;
-    document.body.classList.toggle('library-open', open);
-    const popover = el('slideshow-popover');
-    if (popover?.hidden === false) el<HTMLButtonElement>('slideshow-chip')?.click();
     draw();
     if (open) library?.focus(opened ? state.deckId : null);
     else el('home-button')?.focus();
@@ -211,11 +194,7 @@ export async function mountApp(views: Views): Promise<void> {
       alert = null;
     }
     if (opened || !presenter) frames.update(state);
-    const blackout = el('blackout');
-    if (blackout) {
-      blackout.hidden = presenter || !state.blackout;
-      blackout.style.display = blackout.hidden ? 'none' : 'block';
-    }
+    if (!presenter) el('blackout')!.hidden = !state.blackout;
     if (presenter) {
       if (committed) showHome(false);
       if (opened && (committed || changedPosition))
@@ -223,7 +202,7 @@ export async function mountApp(views: Views): Promise<void> {
       syncPreview();
     }
     draw();
-    renderTime();
+    updateTime();
     for (const waiter of deckWaiters) waiter();
   }
 
@@ -395,7 +374,7 @@ export async function mountApp(views: Views): Promise<void> {
         else closeRequested = true;
       }),
     );
-    views.mountPresenterView();
+    mountPresenterView();
   }
   const appearance = await mountAppearance();
   await Promise.all(subscriptions);
@@ -471,7 +450,7 @@ export async function mountApp(views: Views): Promise<void> {
     library = mountLibrary({
       origin: viewerOrigin,
       decks: registry,
-      render: views.renderLibrary,
+      render: renderLibrary,
       titlesChanged: draw,
     });
   }
@@ -508,7 +487,8 @@ export async function mountApp(views: Views): Promise<void> {
         if (!event.repeat) exitFullscreen();
         return;
       }
-      if (shortcutsBlocked()) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (shortcutsBlocked() || target?.closest('#stage-splitter')) return;
       if (
         !homeOpen &&
         presenter &&
@@ -522,7 +502,6 @@ export async function mountApp(views: Views): Promise<void> {
         returnToLibrary();
         return;
       }
-      const target = event.target instanceof Element ? event.target : null;
       if (event.key === 'Escape' && target?.closest('#notes')) {
         event.preventDefault();
         notes?.endEdit();
@@ -536,9 +515,7 @@ export async function mountApp(views: Views): Promise<void> {
         event.metaKey ||
         event.altKey ||
         event.shiftKey ||
-        target?.closest(
-          'input,textarea,select,[contenteditable=true],[contenteditable=""],#stage-splitter',
-        ) ||
+        target?.closest('input,textarea,select,[contenteditable=true],[contenteditable=""]') ||
         (target?.closest('button,summary,a') && ['Enter', ' '].includes(event.key))
       )
         return;
@@ -624,5 +601,7 @@ export async function mountApp(views: Views): Promise<void> {
     })
     .catch(fail);
   void refreshDisplays();
-  window.setInterval(renderTime, 200);
+  window.setInterval(updateTime, 200);
 }
+
+void mountApp();

@@ -174,10 +174,10 @@ export function slideshowErrorText(slideshow: SlideshowState): string {
   const error = slideshow.error;
   if (!error) return '';
   if (error.code === 'busy') return slideshowMessages.busy;
-  if (error.code === 'display_failed')
-    return slideshow.phase === 'hidden'
-      ? slideshowMessages.showFailed
-      : slideshowMessages.endFailed;
+  if (error.code === 'display_failed') {
+    if (slideshow.failedOperation === 'end') return slideshowMessages.endFailed;
+    if (slideshow.phase === 'hidden') return slideshowMessages.showFailed;
+  }
   return alertMessage(error);
 }
 

@@ -782,12 +782,8 @@ iframe.native-standby {
   position: absolute;
   inset: 0;
   z-index: 2;
-  display: none;
   background: #000;
   pointer-events: none;
-}
-body.presenter #blackout {
-  display: none !important;
 }
 #blackout-badge {
   position: absolute;

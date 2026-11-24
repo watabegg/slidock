@@ -40,6 +40,7 @@ export type SlideshowState = {
     displayName: string | null;
   };
   busy: 'apply' | 'swap' | 'end' | null;
+  failedOperation?: 'apply' | 'swap' | 'end';
   error: UiError | null;
 };
 

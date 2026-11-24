@@ -1,6 +1,5 @@
 // Renders the Slive views from a mock view model. Bundled by ../ui-fixture.mjs; never shipped.
 import type { LibraryViewModel, PresenterViewModel } from '../../src/contract';
-import { installIcons } from '../../src/icons';
 import { renderLibrary } from '../../src/library-view';
 import { mountPresenterView, renderPresenter, renderTime } from '../../src/presenter-view';
 
@@ -70,7 +69,6 @@ ul{margin:0;padding:0 0 0 3vw;font-size:2.5vw;line-height:2}
 
 document.documentElement.dataset.theme = fixture.theme;
 document.body.classList.add('presenter');
-installIcons();
 mountPresenterView();
 
 const vm = fixture.presenter;

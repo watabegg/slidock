@@ -133,6 +133,7 @@ const emit = (event, payload, destinations = [presenter, page]) =>
       }),
     ),
   );
+const resizeCalls = [];
 const slideshow = {
   revision: 1,
   phase: 'confirmed',
@@ -164,6 +165,9 @@ async function mockInvoke(role, command, args) {
       return { theme: 'light', connection: 'local', url: '', localAvailable: true };
     case 'presenter_window_get':
       return { platform: 'linux', fullscreen: false, maximized: false, edgeResize: true };
+    case 'presenter_window_start_resize':
+      resizeCalls.push(args.edge);
+      return;
     case 'slideshow_get':
       return slideshow;
     case 'displays':
@@ -435,6 +439,92 @@ results.runs[mode] = { sameDeck, switching };
   await page.waitForFunction(
     () => getComputedStyle(document.getElementById('blackout')).display === 'none',
   );
+  check(
+    'presenter mount populates the static icons',
+    await presenter.locator('#home-button svg').isVisible(),
+  );
+  const chip = presenter.locator('#slideshow-chip');
+  const outputPanel = presenter.locator('#slideshow-popover');
+  const beforeControls = session.sessionRevision;
+  await emit(
+    'slideshow-state',
+    {
+      ...slideshow,
+      revision: 2,
+      phase: 'checking',
+      busy: 'apply',
+    },
+    [presenter],
+  );
+  await chip.click();
+  check(
+    'End stays available while the slideshow is checking',
+    await presenter.locator('#slideshow-end').isEnabled(),
+  );
+  await chip.press('ArrowRight');
+  check(
+    'slideshow popover keeps presentation shortcuts inactive',
+    (await outputPanel.isVisible()) && session.sessionRevision === beforeControls,
+  );
+  await emit(
+    'slideshow-state',
+    {
+      ...slideshow,
+      revision: 3,
+      error: { code: 'display_failed' },
+      failedOperation: 'apply',
+    },
+    [presenter],
+  );
+  check(
+    'apply failure on a visible slideshow uses the display message',
+    (await presenter.locator('#display-status').textContent()) ===
+      'スライドショーの表示を変更できませんでした',
+  );
+  await emit(
+    'slideshow-state',
+    {
+      ...slideshow,
+      revision: 4,
+      error: { code: 'display_failed' },
+      failedOperation: 'end',
+    },
+    [presenter],
+  );
+  check(
+    'end failure leaves the retry action available and names the operation',
+    (await presenter.locator('#display-status').textContent()) ===
+      'スライドショーを終了できませんでした' &&
+      (await presenter.locator('#slideshow-end').isEnabled()),
+  );
+  await emit('slideshow-state', { ...slideshow, revision: 5 }, [presenter]);
+  await chip.press('Escape');
+
+  const splitter = presenter.locator('#stage-splitter');
+  await splitter.press('Home');
+  const splitterMin = await splitter.getAttribute('aria-valuenow');
+  await splitter.press('ArrowDown');
+  check(
+    'splitter receives the arrow key without advancing the slide',
+    (await splitter.getAttribute('aria-valuenow')) !== splitterMin &&
+      session.sessionRevision === beforeControls,
+  );
+  await presenter.locator('#titlebar [data-open-settings]').click();
+  await presenter.locator('#settings-dialog[open]').waitFor();
+  const settingsClose = presenter.locator('#settings-close');
+  await settingsClose.press('ArrowRight');
+  check('settings dialog suppresses presentation keys', session.sessionRevision === beforeControls);
+  await settingsClose.press('Escape');
+
+  await presenter
+    .locator('[data-resize-edge="SouthEast"]')
+    .dispatchEvent('mousedown', { button: 0 });
+  await presenter.evaluate(() => window.__nativePoc.invoke('presenter_window_get'));
+  check(
+    'presenter forwards the selected resize direction',
+    resizeCalls.length === 1 && resizeCalls[0] === 'SouthEast',
+  );
+
   delayedDeck = 'aaa/aaa2';
   const oldDeck = await page.evaluate(() => window.__nativePoc.frames.active.deckId);
   await beginDeckSwitch('aaa/aaa2');

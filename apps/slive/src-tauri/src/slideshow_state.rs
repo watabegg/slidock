@@ -43,6 +43,8 @@ pub struct SlideshowState {
     pub request: Option<Request>,
     pub actual: Actual,
     pub busy: Option<Operation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed_operation: Option<Operation>,
     pub error: Option<UiError>,
 }
 
@@ -57,6 +59,7 @@ impl Default for SlideshowState {
                 ..Actual::default()
             },
             busy: None,
+            failed_operation: None,
             error: None,
         }
     }
@@ -93,6 +96,7 @@ impl SlideshowState {
         self.phase = Phase::Checking;
         self.busy = Some(operation);
         self.error = None;
+        self.failed_operation = None;
         Ok(())
     }
 
@@ -108,9 +112,10 @@ impl SlideshowState {
             if !expired && (phase != Phase::Confirmed || !fullscreen_matches) {
                 return;
             }
-            self.busy = None;
+            let operation = self.busy.take();
             if phase == Phase::Hidden {
                 self.error = Some(UiErrorCode::DisplayFailed.into());
+                self.failed_operation = operation;
             }
         }
         self.phase = phase;
@@ -124,6 +129,7 @@ impl SlideshowState {
         self.actual = actual;
         self.busy = None;
         self.error = failed.then(|| UiErrorCode::DisplayFailed.into());
+        self.failed_operation = failed.then_some(Operation::End);
     }
 }
 
@@ -153,6 +159,30 @@ mod tests {
         assert_eq!(observed_phase(Some(&request), &actual), Phase::Unconfirmed);
         actual.visible = Some(false);
         assert_eq!(observed_phase(Some(&request), &actual), Phase::Hidden);
+    }
+
+    #[test]
+    fn display_failure_retains_the_operation_independently_of_visibility() {
+        let request = Request {
+            display_index: None,
+            display_name: None,
+            fullscreen: false,
+        };
+        let hidden = Actual {
+            visible: Some(false),
+            ..Actual::default()
+        };
+        let mut state = SlideshowState::default();
+        state.begin(Operation::Apply, request.clone()).unwrap();
+        state.observe(hidden.clone(), true);
+        assert_eq!(state.phase, Phase::Hidden);
+        assert_eq!(state.failed_operation, Some(Operation::Apply));
+        state.finish_end(hidden, true);
+        assert_eq!(state.phase, Phase::Hidden);
+        assert_eq!(state.failed_operation, Some(Operation::End));
+        assert_eq!(state.error, Some(UiErrorCode::DisplayFailed.into()));
+        state.begin(Operation::Apply, request).unwrap();
+        assert_eq!(state.failed_operation, None);
     }
 
     #[test]

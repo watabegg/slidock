@@ -1,5 +1,5 @@
 import type { NoteState, PresenterViewModel } from './contract';
-import { setIcon } from './icons';
+import { installIcons, setIcon } from './icons';
 import {
   actualText,
   alertMessage,
@@ -47,44 +47,47 @@ function setLabel(element: HTMLElement, label: string, title = label): void {
 
 /* ---------- Display-only interactions ---------- */
 
+function closePopover(returnFocus: boolean): void {
+  const popover = byId('slideshow-popover');
+  if (popover.hidden) return;
+  popover.hidden = true;
+  const chip = byId('slideshow-chip');
+  chip.setAttribute('aria-expanded', 'false');
+  if (returnFocus) chip.focus();
+}
+
 function mountPopover(): void {
   const chip = byId<HTMLButtonElement>('slideshow-chip');
   const popover = byId('slideshow-popover');
-  const close = (returnFocus: boolean): void => {
-    if (popover.hidden) return;
-    popover.hidden = true;
-    chip.setAttribute('aria-expanded', 'false');
-    if (returnFocus) chip.focus();
-  };
   const open = (): void => {
     popover.hidden = false;
     chip.setAttribute('aria-expanded', 'true');
     popover.querySelector<HTMLElement>('select,button:not(:disabled),input')?.focus();
   };
-  chip.addEventListener('click', () => (popover.hidden ? open() : close(true)));
+  chip.addEventListener('click', () => (popover.hidden ? open() : closePopover(true)));
   popover.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
-    close(true);
+    closePopover(true);
   });
   chip.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !popover.hidden) {
       event.preventDefault();
-      close(true);
+      closePopover(true);
     }
   });
   document.addEventListener(
     'pointerdown',
     (event) => {
       const target = event.target as Node;
-      if (!popover.contains(target) && !chip.contains(target)) close(false);
+      if (!popover.contains(target) && !chip.contains(target)) closePopover(false);
     },
     true,
   );
   popover.addEventListener('focusout', (event) => {
     const next = event.relatedTarget as Node | null;
-    if (next && !popover.contains(next) && next !== chip) close(false);
+    if (next && !popover.contains(next) && next !== chip) closePopover(false);
   });
 }
 
@@ -179,6 +182,8 @@ let mounted = false;
 export function mountPresenterView(): void {
   if (mounted) return;
   mounted = true;
+  installIcons();
+  renderScreen('library');
   mountPopover();
   mountSplitter();
   mountNoteSize();
@@ -199,8 +204,9 @@ function renderWindow(vm: PresenterViewModel): void {
   setIcon(maximize, restore ? 'window-restore' : 'window-maximize');
 }
 
-function renderScreen(vm: PresenterViewModel): void {
-  const library = vm.screen === 'library';
+function renderScreen(screen: PresenterViewModel['screen']): void {
+  const library = screen === 'library';
+  if (document.body.classList.contains('library-open') !== library) closePopover(false);
   document.body.classList.toggle('library-open', library);
   setHidden(byId('library'), !library);
 }
@@ -236,11 +242,7 @@ function renderSlideshow(vm: PresenterViewModel): void {
   const control = document.querySelector<HTMLElement>('.slideshow-control')!;
   const hideControl = library && slideshow.phase === 'hidden';
   setHidden(control, hideControl);
-  const popover = byId('slideshow-popover');
-  if (hideControl && !popover.hidden) {
-    popover.hidden = true;
-    chip.setAttribute('aria-expanded', 'false');
-  }
+  if (hideControl) closePopover(false);
 
   // Display choices: keep the user's selection when the list changes.
   const select = byId<HTMLSelectElement>('displays');
@@ -271,7 +273,7 @@ function renderSlideshow(vm: PresenterViewModel): void {
   setDisabled(apply, busy || !vm.can.startSlideshow);
   setDisabled(byId<HTMLButtonElement>('swap'), busy || !vm.can.swapSlideshow);
   setHidden(byId('slideshow-end-row'), hidden);
-  setDisabled(byId<HTMLButtonElement>('slideshow-end'), busy || !vm.can.endSlideshow);
+  setDisabled(byId<HTMLButtonElement>('slideshow-end'), !vm.can.endSlideshow);
 
   const actual = byId('slideshow-actual');
   const rows: [string, string, string, 'ok' | 'warn' | 'spin' | ''][] = [];
@@ -555,7 +557,7 @@ function renderLeave(vm: PresenterViewModel): void {
 /** Reflects the view model into the DOM. Idempotent; never invokes the host. */
 export function renderPresenter(vm: PresenterViewModel): void {
   renderWindow(vm);
-  renderScreen(vm);
+  renderScreen(vm.screen);
   renderTitle(vm);
   renderSlideshow(vm);
   renderAlert(vm);
