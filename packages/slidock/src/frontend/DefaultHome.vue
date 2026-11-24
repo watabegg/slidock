@@ -89,15 +89,11 @@ const homeConfig = readHomeConfig();
   <p v-if="homeConfig.malformed" class="home-config-error" role="alert">
     ホーム設定に問題があるため、安全な既定設定で表示しています。
   </p>
-  <Home v-if="catalog" :catalog="catalog" :home="homeConfig.home">
-    <template #empty="{ reason }">
-      <p v-if="reason === 'filters'" class="empty-library">条件に一致するスライドがありません。</p>
-      <p v-else class="empty-library">スライドがありません。</p>
-    </template>
-  </Home>
-  <div v-else-if="error" class="catalog-state" role="alert">
-    <p>資料一覧を読み込めませんでした。</p>
-    <button @click="reload">再試行</button>
-  </div>
-  <p v-else-if="pending" class="catalog-state" role="status">読み込み中…</p>
+  <Home
+    :catalog="catalog"
+    :pending="pending"
+    :error="error"
+    :home="homeConfig.home"
+    @retry="reload"
+  />
 </template>

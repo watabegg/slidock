@@ -1,0 +1,601 @@
+[
+  {
+    "name": "presenter",
+    "presenter": {}
+  },
+  {
+    "name": "switch-pending",
+    "presenter": {
+      "switching": {
+        "kind": "pending",
+        "targetTitle": "エッジ環境における静的スライド配信基盤の設計と評価"
+      },
+      "can": {
+        "previous": false,
+        "next": false,
+        "blackout": false,
+        "timer": false
+      }
+    }
+  },
+  {
+    "name": "switch-failed",
+    "presenter": {
+      "switching": {
+        "kind": "failed",
+        "targetTitle": "エッジ環境における静的スライド配信基盤の設計と評価",
+        "error": {
+          "code": "deck_load_failed"
+        }
+      }
+    }
+  },
+  {
+    "name": "alert",
+    "presenter": {
+      "alert": {
+        "code": "display_failed"
+      }
+    }
+  },
+  {
+    "name": "blackout",
+    "presenter": {
+      "blackout": true
+    }
+  },
+  {
+    "name": "blackout-unconfirmed",
+    "presenter": {
+      "blackout": true,
+      "slideshow": {
+        "phase": "unconfirmed",
+        "actual": {
+          "displayIndex": null,
+          "displayName": null
+        }
+      }
+    }
+  },
+  {
+    "name": "next-page",
+    "presenter": {
+      "clickIndex": 3,
+      "next": {
+        "kind": "page",
+        "page": 13,
+        "clickIndex": 0,
+        "clickTotal": 0
+      }
+    }
+  },
+  {
+    "name": "next-end",
+    "presenter": {
+      "page": 24,
+      "clickIndex": 0,
+      "clickTotal": 0,
+      "next": {
+        "kind": "end"
+      },
+      "can": {
+        "next": false
+      }
+    }
+  },
+  {
+    "name": "note-none",
+    "presenter": {
+      "page": 11,
+      "clickIndex": 0,
+      "clickTotal": 0,
+      "next": {
+        "kind": "page",
+        "page": 12,
+        "clickIndex": 0,
+        "clickTotal": 3
+      },
+      "note": {
+        "page": 11,
+        "kind": "none",
+        "text": ""
+      }
+    }
+  },
+  {
+    "name": "note-loading",
+    "presenter": {
+      "note": {
+        "kind": "loading",
+        "text": ""
+      }
+    }
+  },
+  {
+    "name": "note-unavailable",
+    "presenter": {
+      "note": {
+        "kind": "unavailable",
+        "text": ""
+      },
+      "can": {
+        "editNote": false
+      }
+    }
+  },
+  {
+    "name": "note-load-error",
+    "presenter": {
+      "note": {
+        "kind": "load-error",
+        "text": "",
+        "error": {
+          "code": "note_read_failed"
+        }
+      }
+    }
+  },
+  {
+    "name": "note-editing",
+    "presenter": {
+      "note": {
+        "kind": "editing",
+        "dirty": true,
+        "text": "ここで p99 が 180ms まで伸びている点を強調する。原因は fsync の待ちで、ネットワークではない。\n質問は最後にまとめて受ける"
+      }
+    }
+  },
+  {
+    "name": "note-saving",
+    "presenter": {
+      "note": {
+        "kind": "saving",
+        "dirty": true
+      }
+    }
+  },
+  {
+    "name": "note-save-error",
+    "presenter": {
+      "note": {
+        "kind": "save-error",
+        "dirty": true,
+        "error": {
+          "code": "note_save_failed"
+        }
+      }
+    }
+  },
+  {
+    "name": "note-conflict",
+    "presenter": {
+      "note": {
+        "kind": "conflict",
+        "dirty": true,
+        "error": {
+          "code": "note_conflict"
+        }
+      }
+    }
+  },
+  {
+    "name": "note-draft-read",
+    "presenter": {
+      "note": {
+        "kind": "read",
+        "dirty": true
+      }
+    }
+  },
+  {
+    "name": "draft-notice",
+    "presenter": {
+      "page": 13,
+      "clickIndex": 0,
+      "clickTotal": 0,
+      "next": {
+        "kind": "page",
+        "page": 14,
+        "clickIndex": 0,
+        "clickTotal": 0,
+        "status": "ready"
+      },
+      "note": {
+        "page": 13,
+        "text": "方針は 3 つ。効果が大きい順に並べている。グループコミットは実装済みで、次のページに結果がある。"
+      },
+      "drafts": [
+        {
+          "page": 12,
+          "status": "dirty"
+        }
+      ]
+    }
+  },
+  {
+    "name": "drafts-multiple",
+    "presenter": {
+      "page": 13,
+      "clickIndex": 0,
+      "clickTotal": 0,
+      "next": {
+        "kind": "page",
+        "page": 14,
+        "clickIndex": 0,
+        "clickTotal": 0,
+        "status": "ready"
+      },
+      "note": {
+        "page": 13,
+        "text": "方針は 3 つ。効果が大きい順に並べている。グループコミットは実装済みで、次のページに結果がある。"
+      },
+      "drafts": [
+        {
+          "page": 3,
+          "status": "dirty"
+        },
+        {
+          "page": 7,
+          "status": "dirty"
+        },
+        {
+          "page": 12,
+          "status": "dirty"
+        }
+      ]
+    }
+  },
+  {
+    "name": "leave-library",
+    "presenter": {
+      "page": 13,
+      "clickIndex": 0,
+      "clickTotal": 0,
+      "next": {
+        "kind": "page",
+        "page": 14,
+        "clickIndex": 0,
+        "clickTotal": 0,
+        "status": "ready"
+      },
+      "note": {
+        "page": 13,
+        "text": "方針は 3 つ。効果が大きい順に並べている。グループコミットは実装済みで、次のページに結果がある。"
+      },
+      "drafts": [
+        {
+          "page": 12,
+          "status": "dirty"
+        }
+      ],
+      "leave": {
+        "intent": "library",
+        "pages": [12],
+        "saving": false,
+        "failedPage": null,
+        "slideshowContinues": true
+      }
+    }
+  },
+  {
+    "name": "leave-library-hidden",
+    "presenter": {
+      "page": 13,
+      "clickIndex": 0,
+      "clickTotal": 0,
+      "next": {
+        "kind": "page",
+        "page": 14,
+        "clickIndex": 0,
+        "clickTotal": 0,
+        "status": "ready"
+      },
+      "note": {
+        "page": 13,
+        "text": "方針は 3 つ。効果が大きい順に並べている。グループコミットは実装済みで、次のページに結果がある。"
+      },
+      "slideshow": {
+        "phase": "hidden",
+        "request": null,
+        "actual": {
+          "visible": false,
+          "fullscreen": null,
+          "displayIndex": null,
+          "displayName": null
+        }
+      },
+      "drafts": [
+        {
+          "page": 12,
+          "status": "dirty"
+        }
+      ],
+      "leave": {
+        "intent": "library",
+        "pages": [12],
+        "saving": false,
+        "failedPage": null,
+        "slideshowContinues": false
+      }
+    }
+  },
+  {
+    "name": "leave-close-failed",
+    "presenter": {
+      "page": 13,
+      "clickIndex": 0,
+      "clickTotal": 0,
+      "next": {
+        "kind": "page",
+        "page": 14,
+        "clickIndex": 0,
+        "clickTotal": 0,
+        "status": "ready"
+      },
+      "note": {
+        "page": 13,
+        "text": "方針は 3 つ。効果が大きい順に並べている。グループコミットは実装済みで、次のページに結果がある。"
+      },
+      "drafts": [
+        {
+          "page": 12,
+          "status": "save-error"
+        }
+      ],
+      "leave": {
+        "intent": "close",
+        "pages": [12],
+        "saving": false,
+        "failedPage": 12,
+        "slideshowContinues": false
+      }
+    }
+  },
+  {
+    "name": "slideshow-hidden",
+    "open": "popover",
+    "presenter": {
+      "slideshow": {
+        "phase": "hidden",
+        "request": null,
+        "actual": {
+          "visible": false,
+          "fullscreen": null,
+          "displayIndex": null,
+          "displayName": null
+        }
+      },
+      "can": {
+        "swapSlideshow": false,
+        "endSlideshow": false,
+        "blackout": false
+      }
+    }
+  },
+  {
+    "name": "slideshow-checking",
+    "open": "popover",
+    "presenter": {
+      "slideshow": {
+        "phase": "checking",
+        "busy": "apply",
+        "actual": {
+          "visible": null,
+          "fullscreen": null,
+          "displayIndex": null,
+          "displayName": null
+        }
+      }
+    }
+  },
+  {
+    "name": "slideshow-confirmed",
+    "open": "popover",
+    "presenter": {}
+  },
+  {
+    "name": "slideshow-unconfirmed",
+    "open": "popover",
+    "presenter": {
+      "slideshow": {
+        "phase": "unconfirmed",
+        "actual": {
+          "displayIndex": null,
+          "displayName": null
+        }
+      }
+    }
+  },
+  {
+    "name": "slideshow-window",
+    "open": "popover",
+    "presenter": {
+      "slideshow": {
+        "actual": {
+          "fullscreen": false
+        }
+      }
+    }
+  },
+  {
+    "name": "slideshow-end-failed",
+    "open": "popover",
+    "presenter": {
+      "slideshow": {
+        "error": {
+          "code": "display_failed"
+        }
+      }
+    }
+  },
+  {
+    "name": "windows",
+    "presenter": {
+      "window": {
+        "platform": "windows"
+      }
+    },
+    "hover": ".window-close"
+  },
+  {
+    "name": "maximized",
+    "presenter": {
+      "window": {
+        "maximized": true
+      }
+    }
+  },
+  {
+    "name": "library",
+    "presenter": {
+      "screen": "library"
+    }
+  },
+  {
+    "name": "library-hidden",
+    "presenter": {
+      "screen": "library",
+      "slideshow": {
+        "phase": "hidden",
+        "request": null,
+        "actual": {
+          "visible": false,
+          "fullscreen": null,
+          "displayIndex": null,
+          "displayName": null
+        }
+      }
+    }
+  },
+  {
+    "name": "library-loading",
+    "presenter": {
+      "screen": "library",
+      "slideshow": {
+        "phase": "hidden",
+        "request": null,
+        "actual": {
+          "visible": false,
+          "fullscreen": null,
+          "displayIndex": null,
+          "displayName": null
+        }
+      }
+    },
+    "library": {
+      "status": "loading",
+      "groups": []
+    }
+  },
+  {
+    "name": "library-error",
+    "presenter": {
+      "screen": "library",
+      "slideshow": {
+        "phase": "hidden",
+        "request": null,
+        "actual": {
+          "visible": false,
+          "fullscreen": null,
+          "displayIndex": null,
+          "displayName": null
+        }
+      }
+    },
+    "library": {
+      "status": "error",
+      "groups": [
+        {
+          "key": "[\"研究室ゼミ\"]",
+          "label": "研究室ゼミ",
+          "cards": [
+            {
+              "deckId": "zemi/storage-latency-3",
+              "title": "",
+              "thumbnailUrl": null,
+              "description": "",
+              "author": "",
+              "date": "",
+              "pages": 24
+            },
+            {
+              "deckId": "zemi/raft-log",
+              "title": "",
+              "thumbnailUrl": null,
+              "description": "",
+              "author": "",
+              "date": "",
+              "pages": 31
+            },
+            {
+              "deckId": "zemi/thesis-ideas",
+              "title": "",
+              "thumbnailUrl": null,
+              "description": "",
+              "author": "",
+              "date": "",
+              "pages": 12
+            }
+          ]
+        },
+        {
+          "key": "[\"勉強会・LT\"]",
+          "label": "勉強会・LT",
+          "cards": [
+            {
+              "deckId": "lt/slide-hosting",
+              "title": "",
+              "thumbnailUrl": null,
+              "description": "",
+              "author": "",
+              "date": "",
+              "pages": 18
+            },
+            {
+              "deckId": "lt/wayland-fullscreen",
+              "title": "",
+              "thumbnailUrl": null,
+              "description": "",
+              "author": "",
+              "date": "",
+              "pages": 11
+            },
+            {
+              "deckId": "lt/tauri-presenter",
+              "title": "",
+              "thumbnailUrl": null,
+              "description": "",
+              "author": "",
+              "date": "",
+              "pages": 16
+            }
+          ]
+        },
+        {
+          "key": "[\"学会発表\"]",
+          "label": "学会発表",
+          "cards": [
+            {
+              "deckId": "conf/edge-slides",
+              "title": "",
+              "thumbnailUrl": null,
+              "description": "",
+              "author": "",
+              "date": "",
+              "pages": 20
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "library-opening",
+    "presenter": {
+      "screen": "library"
+    },
+    "library": {
+      "openingDeckId": "lt/tauri-presenter"
+    }
+  }
+]

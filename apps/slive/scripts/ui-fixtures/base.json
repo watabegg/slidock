@@ -1,0 +1,209 @@
+{
+  "presenter": {
+    "screen": "presenter",
+    "window": {
+      "platform": "linux",
+      "maximized": false,
+      "fullscreen": false,
+      "edgeResize": true
+    },
+    "deck": {
+      "id": "zemi/storage-latency-3",
+      "title": "分散ストレージにおける書き込み遅延の要因分析と改善方針の検討（第3回進捗報告）"
+    },
+    "switching": {
+      "kind": "idle"
+    },
+    "alert": null,
+    "page": 12,
+    "pages": 24,
+    "clickIndex": 1,
+    "clickTotal": 3,
+    "next": {
+      "kind": "click",
+      "page": 12,
+      "clickIndex": 2,
+      "clickTotal": 3,
+      "status": "ready"
+    },
+    "timerRunning": true,
+    "blackout": false,
+    "slideshow": {
+      "revision": 3,
+      "phase": "confirmed",
+      "request": {
+        "displayIndex": 1,
+        "displayName": "HDMI-1",
+        "fullscreen": true
+      },
+      "actual": {
+        "visible": true,
+        "fullscreen": true,
+        "displayIndex": 1,
+        "displayName": "HDMI-1"
+      },
+      "busy": null,
+      "error": null
+    },
+    "displays": [
+      {
+        "index": 0,
+        "name": "eDP-1",
+        "width": 1920,
+        "height": 1200,
+        "x": 0,
+        "y": 0,
+        "scale": 1.25
+      },
+      {
+        "index": 1,
+        "name": "HDMI-1",
+        "width": 1920,
+        "height": 1080,
+        "x": 1920,
+        "y": 0,
+        "scale": 1
+      }
+    ],
+    "can": {
+      "previous": true,
+      "next": true,
+      "blackout": true,
+      "timer": true,
+      "startSlideshow": true,
+      "swapSlideshow": true,
+      "endSlideshow": true,
+      "editNote": true
+    },
+    "note": {
+      "deckId": "zemi/storage-latency-3",
+      "page": 12,
+      "kind": "read",
+      "text": "ここで p99 が 180ms まで伸びている点を強調する。原因は fsync の待ちで、ネットワークではない。\n前回の質問（レプリカ数を増やすとどうなるか）には、この図のあとで答える。\n時間が押していたら 3 つ目の箇条書きは省略。",
+      "dirty": false,
+      "sourceChanged": false,
+      "error": null
+    },
+    "drafts": [],
+    "leave": null,
+    "notesMode": "markdown"
+  },
+  "library": {
+    "status": "ready",
+    "categories": [
+      {
+        "key": null,
+        "label": "すべて",
+        "count": 7,
+        "current": true
+      },
+      {
+        "key": "[\"研究室ゼミ\"]",
+        "label": "研究室ゼミ",
+        "count": 3,
+        "current": false
+      },
+      {
+        "key": "[\"勉強会・LT\"]",
+        "label": "勉強会・LT",
+        "count": 3,
+        "current": false
+      },
+      {
+        "key": "[\"学会発表\"]",
+        "label": "学会発表",
+        "count": 1,
+        "current": false
+      }
+    ],
+    "groups": [
+      {
+        "key": "[\"研究室ゼミ\"]",
+        "label": "研究室ゼミ",
+        "cards": [
+          {
+            "deckId": "zemi/storage-latency-3",
+            "title": "分散ストレージにおける書き込み遅延の要因分析と改善方針の検討（第3回進捗報告）",
+            "thumbnailUrl": "fixture:dark|書き込み遅延の要因分析|佐藤 遥",
+            "description": "p99 遅延の内訳を fsync・レプリケーション・ネットワークに分けて計測",
+            "author": "佐藤 遥",
+            "date": "2026/11/18",
+            "pages": 24
+          },
+          {
+            "deckId": "zemi/raft-log",
+            "title": "Raft の実装を読んで分かったログ複製の落とし穴",
+            "thumbnailUrl": "fixture:light|Raft のログ複製|高橋 悠真",
+            "description": "再送とスナップショットの境界条件",
+            "author": "高橋 悠真",
+            "date": "2026/10/07",
+            "pages": 31
+          },
+          {
+            "deckId": "zemi/thesis-ideas",
+            "title": "卒業研究テーマ案",
+            "thumbnailUrl": "fixture:mint|卒業研究テーマ案|小林 千尋",
+            "description": "",
+            "author": "小林 千尋",
+            "date": "2026/04/22",
+            "pages": 12
+          }
+        ]
+      },
+      {
+        "key": "[\"勉強会・LT\"]",
+        "label": "勉強会・LT",
+        "cards": [
+          {
+            "deckId": "lt/slide-hosting",
+            "title": "Slidev と Cloudflare Workers で研究室のスライド置き場を一晩で作る",
+            "thumbnailUrl": "fixture:tan|スライド置き場を一晩で作る|佐藤 遥",
+            "description": "Markdown と Git だけで運用する構成",
+            "author": "佐藤 遥",
+            "date": "2026/09/19",
+            "pages": 18
+          },
+          {
+            "deckId": "lt/wayland-fullscreen",
+            "title": "5分で分かる Wayland の全画面とマルチディスプレイ",
+            "thumbnailUrl": "fixture:dark|Wayland の全画面|小林 千尋",
+            "description": "",
+            "author": "小林 千尋",
+            "date": "2026/08/02",
+            "pages": 11
+          },
+          {
+            "deckId": "lt/tauri-presenter",
+            "title": "Tauri 2 で発表者ツールを作った話",
+            "thumbnailUrl": "fixture:tan|Tauri 2 で発表者ツール|高橋 悠真",
+            "description": "状態の正本を Rust 側に置いた理由",
+            "author": "高橋 悠真",
+            "date": "2026/07/25",
+            "pages": 16
+          }
+        ]
+      },
+      {
+        "key": "[\"学会発表\"]",
+        "label": "学会発表",
+        "cards": [
+          {
+            "deckId": "conf/edge-slides",
+            "title": "エッジ環境における静的スライド配信基盤の設計と評価",
+            "thumbnailUrl": "fixture:dark|静的スライド配信基盤|佐藤 遥・高橋 悠真",
+            "description": "第88回 情報処理学会 全国大会",
+            "author": "佐藤 遥・高橋 悠真",
+            "date": "2026/03/14",
+            "pages": 20
+          }
+        ]
+      }
+    ],
+    "selectedDeckId": "zemi/storage-latency-3",
+    "openingDeckId": null
+  },
+  "time": {
+    "elapsed": "08:42",
+    "clock": "14:32"
+  }
+}
