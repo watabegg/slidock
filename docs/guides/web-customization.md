@@ -66,7 +66,7 @@ const directCatalog = await getCatalog(source);
 
 公開エントリ `@slidock/slidock/frontend` は、既存の `mountHub`、`mountNavigation`、`mountJobStatus` に加え、Vue コンポーネント（`SlidockHome`、`SlideCard`、`CategoryNav`）とデータ取得用の composable `useCatalog` を提供します。カード表示の変更など局所的なカスタマイズのためにフロントエンド全体を再構築する必要はありません。既存の `mountHub` や各種設定オプションは互換性維持のため内部で `SlidockHome` に適合させて存続していますが、新規のカスタマイズには Vue コンポーネントの利用を推奨します。Vue 以外の UI を構築する場合は、引き続きヘッドレスクライアントを利用できます。
 
-コンポーネントのインポートのみでは CSS の適用、マウント、データ取得は行われません。スタイルは `@slidock/slidock/frontend/style.css` を明示的にインポートします。`SlidockHome` 自身は通信を行わないため、データ取得には `setup` 内で `useCatalog` を同期的に呼び出します。`useCatalog` は先行通信の中断や破棄、世代管理による遅延結果の防止を備え、追加の外部依存や共有キャッシュを持たずにエラーを捕捉して状態として返します。読み込み中やエラー、再試行の表示は利用側のテンプレートで制御します。
+コンポーネントのインポートのみでは CSS の適用、マウント、データ取得は行われません。スタイルは `@slidock/slidock/frontend/style.css` を明示的にインポートします。`SlidockHome` 自身は通信を行わないため、データ取得には `setup` 内で `useCatalog` を同期的に呼び出します。`useCatalog` は先行通信の中断や破棄、世代管理による遅延結果の防止を備え、追加の外部依存や共有キャッシュを持たずにエラーを捕捉して状態として返します。`useCatalog` の `pending` と `error` を `SlidockHome` に渡すと、読み込み中・取得失敗・再試行の表示をヘッダーと同じ画面内に描画します。独自の表示にしたい場合は `loading` / `error` スロットで差し替えます。
 
 `SlidockHome` は `defineSlots` による型付きスロットを備え、Slidock 側のルーター統合を行わずに `RouterLink` や独自コンポーネントを配置できます。カード外枠を残してメタデータやプレビューを変更する場合は `SlideCard` のスロットを使い、カード全体を差し替える場合は `SlidockHome` の `card` スロットを利用します。`CategoryNav` は単独でも動作します。
 
@@ -74,9 +74,9 @@ const directCatalog = await getCatalog(source);
 
 | API | 種別 | 引数 / Props | 戻り値 / スロット | 仕様概要 |
 | :--- | :--- | :--- | :--- | :--- |
-| `SlidockHome` | コンポーネント | `catalog: Catalog`（必須）<br>`title?: string`（省略時 `'Slidock'`）<br>`logo?: string \| false`（省略時 Slidock SVG）<br>`homeHref?: string`（省略時 `'/'`）<br>`categoryLabels?: Record<string, string>`<br>`deckHref?: (deck: CatalogDeck) => string`（省略時 `deck.entry`）<br>`v-model:category?: string`（省略時は内部管理、`''` は全件） | スロット:<br>`brand({ title, href })`<br>`sidebar({ categories, selected, select })`<br>`category-heading({ id, label, decks })`<br>`card({ deck, href })`<br>`empty()`<br>（以上は標準提供）<br>`nav()`, `header()`, `footer()`（未指定時は非描画） | ポータル全体を描画。`categoryPath` による子孫の絞り込みと完全パスによるグループ化を行う。デフォルトではヒーロー領域なし。`defineSlots` により型定義され、ルーター統合なしで `RouterLink` や独自コンポーネントを配置可能。 |
+| `SlidockHome` | コンポーネント | `catalog: Catalog \| null`（必須。`null` のときは `pending` / `error` に応じた状態を表示）<br>`pending?: boolean`（省略時 `false`）<br>`error?: unknown`（省略時 `null`。`CatalogClientError` に `status` があれば `503 Service Unavailable` の形で併記）<br>`colorScheme?: 'auto' \| 'light' \| 'dark'`（省略時 `'auto'` で OS の配色に連動）<br>`title?: string`（省略時 `'Slidock'`）<br>`logo?: string \| false`（省略時 Slidock SVG）<br>`homeHref?: string`（省略時 `'/'`）<br>`categoryLabels?: Record<string, string>`<br>`deckHref?: (deck: CatalogDeck) => string`（省略時 `deck.entry`）<br>`v-model:category` / `v-model:query` / `v-model:tag` / `v-model:sort`（省略時は内部管理。`sort` は `catalog` / `title` / `date`）<br>イベント: `retry`（失敗表示の「再試行」） | スロット:<br>`brand({ title, href })`<br>`sidebar({ categories, selected, select })`<br>`toolbar({ query, tag, sort, category, setQuery, setTag, setSort, setCategory })`<br>`category-heading({ id, label, decks })`<br>`card({ deck, href })`<br>`empty({ reason })`<br>`loading()`<br>`error({ error, retry })`<br>（以上は標準提供）<br>`nav()`, `header()`, `footer()`（未指定時は非描画） | ポータル全体を描画。タグと並び順はボタンと listbox で選び、カタログにタグが無いときはタグの入力を出さない。並び順の表示は 登録順 / タイトル順 / 新しい順。絞り込み中は件数・条件チップ・「条件をクリア」を表示する。`categoryPath` による子孫の絞り込みと完全パスによるグループ化を行う。デフォルトではヒーロー領域なし。`defineSlots` により型定義され、ルーター統合なしで `RouterLink` や独自コンポーネントを配置可能。 |
 | `SlideCard` | コンポーネント | `deck: CatalogDeck`（必須）<br>`href?: string`（省略時 `deck.entry`） | スロット:<br>`preview({ deck })`<br>`default({ deck })` | スライドカードを描画。外側のアンカータグを維持したまま、`preview` でプレビュー領域のみ、`default` でメタデータ部（タイトルや説明等）を差し替え可能。カード全体の差し替えには `SlidockHome` の `card` スロットを使用。 |
-| `CategoryNav` | コンポーネント | `categories: CatalogCategory[]`（必須）<br>`total?: number`<br>`labels?: Record<string, string>`<br>`v-model?: string`（省略時 `''` で全件表示） | - | カテゴリ一覧ナビゲーション。単独コンポーネントとしても利用可能。 |
+| `CategoryNav` | コンポーネント | `categories: CatalogCategory[]`（必須）<br>`total?: number`<br>`labels?: Record<string, string>`<br>`counts?: Record<string, number>`（カテゴリ ID ごとの件数）<br>`variant?: 'list' \| 'row'`（省略時 `'list'`。`'row'` は最上位カテゴリの横スクロール列と、全カテゴリを開くシート）<br>`v-model?: string`（省略時 `''` で全件表示） | - | カテゴリ一覧ナビゲーション。単独コンポーネントとしても利用可能。 |
 | `useCatalog` | composable | `source?`<br>（`CatalogSource`、またはそれを返す Ref / ゲッター。省略時は `/catalog.json` を取得） | `{ catalog, pending, error, reload }`<br>・`catalog: Ref<Catalog \| null>`<br>・`pending: Ref<boolean>`<br>・`error: Ref<unknown \| null>`<br>・`reload: () => Promise<void>` | カタログを取得。Vue の `setup` 内で同期呼び出し必須。`onMounted`、`source` 監視、手動 `reload` に対応。先行通信の中断・破棄と世代管理を行い、追加の外部依存や共有キャッシュを持たず、エラーを捕捉して Ref を更新する。 |
 
 ### 実装例
@@ -94,10 +94,12 @@ const category = ref('');
 
 <template>
   <SlidockHome
-    v-if="catalog"
     :catalog="catalog"
+    :pending="pending"
+    :error="error"
     v-model:category="category"
     title="My slides"
+    @retry="reload"
   >
     <template #nav>
       <a href="/about">About</a>
@@ -108,13 +110,6 @@ const category = ref('');
       </SlideCard>
     </template>
   </SlidockHome>
-  <div v-else-if="error">
-    <p>カタログの読み込みに失敗しました。</p>
-    <button type="button" @click="reload">再試行</button>
-  </div>
-  <div v-else-if="pending">
-    <p>読み込み中...</p>
-  </div>
 </template>
 ```
 
@@ -224,22 +219,37 @@ import './my-theme.css'; // 上書き用CSSは基本スタイルの後に読み�
 
 ### 提供されているCSS変数
 
-基本スタイルシートは、以下のCSS変数を公開しています。
+基本スタイルシートは、以下のCSS変数を公開しています。指定がない変数には、Slive と共通の青緑の配色が既定値として入ります。
 
-- `--hub-font-family`: 全体のフォントファミリ
-- `--hub-background`: 背景色
-- `--hub-text`: 基本テキスト色
-- `--hub-accent`: アクセント色
-- `--hub-content-max-width`: コンテンツの最大表示幅
-- `--hub-layout-gap`: レイアウト全体の余白
-- `--hub-card-row-gap`: カード行間の余白
-- `--hub-card-column-gap`: カード列間の余白
+| 変数 | 用途 | 既定値（ライト / ダーク） |
+| :--- | :--- | :--- |
+| `--hub-font-family` | 全体のフォントファミリ | `system-ui, 'Noto Sans CJK JP', 'Hiragino Sans', 'Yu Gothic UI', sans-serif` |
+| `--hub-background` | ページの背景色 | `#ffffff` / `#17191d` |
+| `--hub-surface` | カード・入力欄・ポップアップの地 | `#ffffff` / `#1f2228` |
+| `--hub-sunken` | タグ・サムネイル欠損・読み込み中の地 | `#f1f3f6` / `#24282f` |
+| `--hub-text` | 基本テキスト色 | `#1f2430` / `#e6e8ed` |
+| `--hub-muted` | 補助テキスト色 | `#5b6472` / `#a3abb8` |
+| `--hub-border` | 区切り線・カードの枠 | `#dde2e8` / `#343a44` |
+| `--hub-border-strong` | 入力欄の枠 | `#b9c1cc` / `#515967` |
+| `--hub-hover` | ホバー・listbox のフォーカス位置 | `#eef1f4` / `#2a2f37` |
+| `--hub-accent` | アクセント色・フォーカスの輪郭 | `#1a6675` / `#7fd3df` |
+| `--hub-accent-bg` | 選択中カテゴリ・条件チップの地 | `#e2f2f1` / `#17383f` |
+| `--hub-on-accent` | アクセント地の上の文字 | `#ffffff` / `#0d2227` |
+| `--hub-danger` / `--hub-danger-bg` | 失敗表示 | `#a3392f`・`#fbeceb` / `#ffb0a4`・`#3a2220` |
+| `--hub-hero-background` / `--hub-hero-text` | `hero` 表示の地と文字 | `--hub-accent-bg` / `--hub-text` |
+| `--hub-content-max-width` | コンテンツの最大表示幅 | `1200px` |
+| `--hub-layout-gap` | カテゴリ列と一覧の間隔 | `40px` |
+| `--hub-card-row-gap` / `--hub-card-column-gap` | カードの行間・列間 | `20px` |
+
+### 配色（ライト / ダーク）
+
+標準ではホームの配色は OS の設定（`prefers-color-scheme`）に連動します。`SlidockHome` の `colorScheme` に `'light'` か `'dark'` を渡すと固定でき、ルート要素に `data-color-scheme` 属性として出力されます。サムネイルやスライド本文は再配色しません。`--hub-*` を独自に指定した場合はその値がライト・ダークの両方で優先されるため、ダークに別の値を使うときは独自 CSS で `@media (prefers-color-scheme: dark)` を併用してください。
 
 ### スタイル適用の注意点
 
 - **読み込み順序**: 独自CSSによる変数やスタイルの上書きを反映させるため、基本スタイルシート（`style.css`）を先にインポートしてください。
 - **表示領域による変化**: レスポンシブレイアウトの制御により、狭い画面幅では設定した余白（gap）が自動的に上書きされる場合があります。
-- **スタイルの適用範囲**: `style.css` はコンポーネントのクラスを対象とし、CSS変数による背景色などの上書きもコンポーネントに適用されます。ホスト側の `:root` や `body` のリセットが必要な場合は、`@slidock/slidock/frontend/site.css` を独自CSSの前に明示的にインポートします。Shadow DOMによるカプセル化は行いません。
+- **スタイルの適用範囲**: `style.css` はコンポーネントのクラスを対象とし、CSS変数による背景色などの上書きもコンポーネントに適用されます。ホスト側の `:root` や `body` のリセットが必要な場合は、`@slidock/slidock/frontend/site.css` を独自CSSの前に明示的にインポートします。`site.css` は `body` の余白・ページ背景・`color-scheme` などホスト側の指定だけを持ち、配色の `--hub-*` は定義しません（以前の版は `:root` に旧配色を定義していたため、部品の既定値とダーク表示を上書きしていました）。Shadow DOMによるカプセル化は行いません。
 
 ---
 
@@ -291,7 +301,7 @@ await buildHub({
 
 ナビゲーションの設定項目は、設定箇所によって対象が異なります。
 
-1. **ビルド時のナビゲーション設定（`buildHub` / `hub.config.json`）**: 各スライド側からホームへ戻るリンクを構成します。従来の動作を維持しながら、ラベルやURLの上書き、あるいは `enabled: false` によるリンクの無効化が可能です。
+1. **ビルド時のナビゲーション設定（`buildHub` / `hub.config.json`）**: 各スライド側からホームへ戻るリンクを構成します。リンクは Slidev の操作バーの先頭に、ロゴと「ホーム」（アクセシブル名「ホームに戻る」）として表示されます。操作バーと同じく、ポインターを載せるかキーボードでフォーカスすると現れます。埋め込み表示・Slidev の発表者画面・印刷・サムネイル撮影では表示しません。`homeLabel` で表示とアクセシブル名を、`homeHref` で戻り先を上書きでき、`enabled: false` で無効にできます。
 2. **マウント時のナビゲーション設定（`mountHub` の `navigation`）**: ホーム画面内のブランド表示や各スライドへの個別リンクを構成します。
 
 ### エントリーポイントの実装責任
