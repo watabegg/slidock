@@ -416,6 +416,31 @@ results.runs[mode] = { sameDeck, switching };
     checks.push({ name, pass });
     if (!pass) throw new Error(name);
   };
+  await page.reload();
+  await waitRendered();
+  await emit(
+    'pointer-forward',
+    {
+      deckId: session.deckId,
+      page: session.page,
+      clickIndex: session.clickIndex,
+      kind: 'move',
+      u: 0.5,
+      v: 0.5,
+      w: 980,
+      h: 552,
+      button: -1,
+      buttons: 0,
+      mods: 0,
+      epoch: 1,
+      seq: 1,
+    },
+    [page],
+  );
+  check(
+    'audience host reload restores forwarding while slideshow stays visible',
+    await page.locator('#forward-cursor').isVisible(),
+  );
   await presenter.waitForFunction(
     () => document.getElementById('slideshow-chip')?.dataset.phase === 'confirmed',
   );

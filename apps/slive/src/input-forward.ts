@@ -86,7 +86,7 @@ interface ReceiverDeps {
 
 export class ForwardReceiver {
   private epoch = -1;
-  private seq = 0;
+  private seq: number | undefined;
   private readonly deps: ReceiverDeps;
 
   constructor(deps: ReceiverDeps) {
@@ -94,6 +94,11 @@ export class ForwardReceiver {
   }
 
   reset(scope: Scope): void {
+    this.seq = undefined;
+    this.clearInteraction(scope);
+  }
+
+  private clearInteraction(scope: Scope): void {
     this.deps.replay({
       ...idleSample,
       page: scope.page,
@@ -107,10 +112,10 @@ export class ForwardReceiver {
     if (
       !samePointerScope(input, state) ||
       input.epoch < this.epoch ||
-      (input.epoch === this.epoch && input.seq <= this.seq)
+      (input.epoch === this.epoch && (this.seq === undefined || input.seq <= this.seq))
     )
       return;
-    if (input.epoch > this.epoch) this.reset(state);
+    if (input.epoch > this.epoch) this.clearInteraction(state);
     this.epoch = input.epoch;
     this.seq = input.seq;
 

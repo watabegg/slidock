@@ -130,6 +130,40 @@ test('receiver rejects stale ordering and wrong scope but replays through blacko
   assert.equal(dots.at(-1), null);
 });
 
+test('receiver rejects a delayed click from the first visit after A → B → A', async () => {
+  const sent = [];
+  const sender = new ForwardSender(async (input) => {
+    sent.push(input);
+    return true;
+  });
+  const replays = [];
+  const receiver = new ForwardReceiver({
+    replay: ({ kind }) => replays.push(kind),
+    show() {},
+    hide() {},
+    viewport: () => ({ width: 960, height: 600 }),
+  });
+  sender.sample(sample('move'), scope);
+  sender.sample(sample('click'), scope);
+  await tick();
+  receiver.receive(sent[0], scope);
+
+  const other = { ...scope, page: 2 };
+  receiver.reset(scope);
+  sender.reset(other);
+  receiver.reset(other);
+  sender.reset(scope);
+  receiver.receive(sent[1], scope);
+  assert.deepEqual(replays, ['reset', 'move', 'reset', 'reset']);
+
+  sender.sample(sample('click'), scope);
+  await tick();
+  assert.ok(sent.at(-1).epoch > sent[1].epoch);
+  receiver.receive(sent.at(-2), scope);
+  receiver.receive(sent.at(-1), scope);
+  assert.deepEqual(replays, ['reset', 'move', 'reset', 'reset', 'reset', 'click']);
+});
+
 test('cursor point accounts for a centered letterbox', () => {
   const point = slidePoint(960, 600, 980 / 552, 0, 0);
   assert.equal(point.x, 0);

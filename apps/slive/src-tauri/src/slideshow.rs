@@ -1,4 +1,4 @@
-use crate::commands::{Runtime, emit_session, emit_switch, require_presenter};
+use crate::commands::{Runtime, emit_session, emit_switch, require_presenter, require_window};
 use slive::slideshow_state::{Actual, Operation, Phase, Request, SlideshowState};
 use slive_core::{UiError, UiErrorCode};
 use std::time::{Duration, Instant};
@@ -179,7 +179,7 @@ pub(crate) fn slideshow_get(
     window: WebviewWindow,
     runtime: tauri::State<Runtime>,
 ) -> Result<SlideshowState, UiError> {
-    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    require_window(&window).map_err(|_| UiErrorCode::Forbidden)?;
     let slideshow = runtime
         .slideshow
         .lock()

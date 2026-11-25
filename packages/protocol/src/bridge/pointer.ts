@@ -4,6 +4,7 @@ import type { NativePointerReplay, NativePointerSample } from '../contracts/wire
 type Scope = Pick<NativePointerSample, 'page' | 'clickIndex'>;
 type Held = {
   target: Element;
+  button: number;
   x: number;
   y: number;
   u: number;
@@ -167,9 +168,10 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
 
   function cancel(): void {
     if (!held) return;
-    const { target, last } = held;
+    const { target, last, button, mouse } = held;
     held = undefined;
     target.dispatchEvent(pointerEvent('cancel', { ...last, button: -1, buttons: 0 }));
+    if (mouse) target.dispatchEvent(new MouseEvent('mouseup', { ...last, button, buttons: 0 }));
   }
 
   function dispatch(sample: NativePointerReplay, test = false): void {
@@ -223,6 +225,7 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
         cancel();
         const drag: Held = {
           target,
+          button: sample.button,
           x,
           y,
           u: sample.u,

@@ -456,7 +456,10 @@ async function mountApp(): Promise<void> {
   }
   const appearance = await mountAppearance();
   await Promise.all(subscriptions);
-  const initial = await invoke('snapshot');
+  const [initial] = await Promise.all([
+    invoke('snapshot'),
+    invoke('slideshow_get').then(setSlideshow).catch(fail),
+  ]);
   const viewerOrigin = initial.viewerOrigin;
   registry = initial.decks;
   notesMode = initial.notesMode;
@@ -472,7 +475,11 @@ async function mountApp(): Promise<void> {
       if (forwardSender && shouldCapture()) forwardSender.sample(sample, state);
     },
     onRendered: (report, origin) => {
-      if (forwardDocument && forwardDocument !== report.documentToken) resetForward();
+      if (forwardDocument && forwardDocument !== report.documentToken) {
+        if (forwardSender) resetForward();
+        // An audience-only reload clears the frame's drag without changing the sender's epoch.
+        else hideForwardCursor();
+      }
       forwardDocument = report.documentToken;
       draw();
       rendered.set(report.url, report);
@@ -701,7 +708,6 @@ async function mountApp(): Promise<void> {
     if (edge) void invoke('presenter_window_start_resize', { edge }).catch(fail);
   });
 
-  void invoke('slideshow_get').then(setSlideshow).catch(fail);
   const windowVersion = windowEventCount;
   void invoke('presenter_window_get')
     .then((value) => {

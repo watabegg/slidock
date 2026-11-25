@@ -356,3 +356,28 @@ test('replay keeps the down target, maps canvas deltas and DOM positions, and re
   send('click', { button: 0 });
   assert.equal(link.events.length, 0);
 });
+
+test('cancel and reset release a mouse drag on its down target using the original button', async () => {
+  const bridge = createBridge();
+  await drawSlide(bridge);
+  const send = (kind, fields) => bridge.control({ nativePointerReplay: sample(kind, fields) });
+  for (const kind of ['cancel', 'reset']) {
+    const target = withinSlide();
+    const other = withinSlide();
+    bridge.target(target);
+    send('down', { button: 2, buttons: 2 });
+    bridge.target(other);
+    send('move', { u: 0.6, button: -1, buttons: 2 });
+    send(kind);
+    send('up', { button: 2 });
+    assert.equal(other.events.length, 0);
+    assert.deepEqual(
+      target.events.slice(-2).map(({ type, button, buttons }) => [type, button, buttons]),
+      [
+        ['pointercancel', -1, 0],
+        ['mouseup', 2, 0],
+      ],
+    );
+    assert.equal(target.events.at(-1).clientX, target.events[2].clientX);
+  }
+});
