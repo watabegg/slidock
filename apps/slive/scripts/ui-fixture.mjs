@@ -79,6 +79,7 @@ try {
           library: merge(base.library, item.library ?? {}),
           time: base.time,
           open: item.open,
+          audience: item.audience,
         };
         await tab.addInitScript((value) => {
           window.__fixture = value;
@@ -124,6 +125,11 @@ try {
                   return `${edge}->${hit?.id || hit?.className || hit?.tagName}`;
                 })
             : null;
+          const controls = document.getElementById('controls');
+          const footerOverflow =
+            controls.offsetParent !== null && controls.scrollWidth > controls.clientWidth;
+          const dot = document.getElementById('forward-cursor');
+          const dotRect = dot.hidden ? null : dot.getBoundingClientRect();
           const popover = document.getElementById('slideshow-popover');
           const library = document.body.classList.contains('library-open');
           const popoverRect = popover.hidden ? null : popover.getBoundingClientRect();
@@ -138,15 +144,33 @@ try {
             resizeMisses,
             popoverBottom: popoverRect && Math.round(popoverRect.bottom * 100) / 100,
             popoverLimit: popoverRect && Math.round(popoverLimit * 100) / 100,
+            footerOverflow,
+            cursor: dotRect && [
+              Math.round((dotRect.left + dotRect.width / 2) * 10) / 10,
+              Math.round((dotRect.top + dotRect.height / 2) * 10) / 10,
+            ],
           };
         });
         const file = `${item.name}-${width}x${height}-${theme}.png`;
         await tab.screenshot({ path: resolve(out, file) });
         const problems = [];
-        if (metrics.dragSpace < 80) problems.push('drag space');
+        // The slideshow window has no title bar or resize bands.
+        if (!item.audience && metrics.dragSpace < 80) problems.push('drag space');
         if (metrics.horizontalOverflow) problems.push('horizontal overflow');
         if (metrics.closeRight > width) problems.push('close button outside the window');
-        if (metrics.resizeMisses?.length) problems.push(`resize ${metrics.resizeMisses.join(',')}`);
+        if (metrics.footerOverflow) problems.push('footer overflow');
+        if (item.audience) {
+          const expected = item.audience.cursor.map(
+            (value, index) => value * [width, height][index],
+          );
+          if (
+            !metrics.cursor ||
+            metrics.cursor.some((value, i) => Math.abs(value - expected[i]) > 1)
+          )
+            problems.push(`cursor at ${metrics.cursor} instead of ${expected}`);
+        }
+        if (!item.audience && metrics.resizeMisses?.length)
+          problems.push(`resize ${metrics.resizeMisses.join(',')}`);
         if (metrics.popoverBottom !== null && metrics.popoverBottom > metrics.popoverLimit + 0.5)
           problems.push('popover below the slide frame');
         if (item.open === 'popover') {

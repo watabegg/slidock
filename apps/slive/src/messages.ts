@@ -29,6 +29,13 @@ export const switchMessages = {
   retry: '再試行',
 };
 
+export const forwardMessages = {
+  label: '操作を反映',
+  stop: 'スライドショーへの操作の反映を止める',
+  start: 'スライドの操作をスライドショーに反映',
+  unsupported: 'この資料では使えません',
+};
+
 export const noteMessages = {
   unavailable: 'この資料ではノートを使えません',
   none: 'このページにノートはありません',

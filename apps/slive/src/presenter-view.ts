@@ -5,6 +5,7 @@ import {
   alertMessage,
   displayLabel,
   draftMessage,
+  forwardMessages,
   leaveMessages,
   noteErrorMessage,
   noteMessages,
@@ -387,6 +388,15 @@ function renderStage(vm: PresenterViewModel): void {
   setAttr(blackout, 'title', vm.blackout ? '暗転を解除（B）' : 'スライドショーを暗転（B）');
   setText(byId('blackout-label'), vm.blackout ? '暗転中' : '暗転');
   setDisabled(blackout, !vm.can.blackout);
+  const forward = byId<HTMLButtonElement>('forward-toggle');
+  const { on, supported } = vm.forwarding;
+  setAttr(forward, 'aria-pressed', String(supported && on));
+  setAttr(
+    forward,
+    'title',
+    !supported ? forwardMessages.unsupported : on ? forwardMessages.stop : forwardMessages.start,
+  );
+  setDisabled(forward, !vm.can.forwarding);
   setDisabled(action('previous'), !vm.can.previous);
   setDisabled(action('next'), !vm.can.next);
 }

@@ -14,7 +14,8 @@
         "previous": false,
         "next": false,
         "blackout": false,
-        "timer": false
+        "timer": false,
+        "forwarding": false
       }
     }
   },
@@ -56,6 +57,40 @@
         }
       }
     }
+  },
+  {
+    "name": "forward-off",
+    "presenter": {
+      "forwarding": {
+        "on": false
+      }
+    }
+  },
+  {
+    "name": "forward-unsupported",
+    "presenter": {
+      "forwarding": {
+        "supported": false
+      },
+      "can": {
+        "forwarding": false
+      }
+    }
+  },
+  {
+    "name": "slideshow-cursor",
+    "audience": {
+      "cursor": [0.62, 0.42]
+    },
+    "presenter": {}
+  },
+  {
+    "name": "slideshow-cursor-dark",
+    "audience": {
+      "cursor": [0.62, 0.42],
+      "darkSlide": true
+    },
+    "presenter": {}
   },
   {
     "name": "next-page",
