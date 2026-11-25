@@ -161,6 +161,7 @@
       <div class="stage-column">
         <div id="viewer" data-blackout="false">
           <iframe id="deck" title="スライド" sandbox="allow-scripts allow-same-origin"></iframe>
+          <div id="forward-cursor" aria-hidden="true" hidden></div>
           <div id="blackout" hidden></div>
           <div id="blackout-badge" hidden>
             <span data-icon="blackout"></span>スライドショーを暗転中<kbd>B</kbd>
@@ -296,6 +297,16 @@
         title="スライドショーを暗転（B）"
       >
         <span data-icon="blackout"></span><span id="blackout-label">暗転</span>
+      </button>
+      <button
+        id="forward-toggle"
+        type="button"
+        class="toggle-button"
+        data-action="toggleForwarding"
+        aria-pressed="true"
+        title="スライドショーへの操作の反映を止める"
+      >
+        <span data-icon="pointer"></span><span class="toggle-label">操作を反映</span>
       </button>
       <span class="controls-space"></span>
       <div id="draft-notice" role="status" hidden>

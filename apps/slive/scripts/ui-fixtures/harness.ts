@@ -1,5 +1,6 @@
 // Renders the Slive views from a mock view model. Bundled by ../ui-fixture.mjs; never shipped.
 import type { LibraryViewModel, PresenterViewModel } from '../../src/contract';
+import { mountForwardCursor, showForwardCursor } from '../../src/forward-cursor';
 import { renderLibrary } from '../../src/library-view';
 import { mountPresenterView, renderPresenter, renderTime } from '../../src/presenter-view';
 
@@ -9,6 +10,8 @@ type Fixture = {
   library: LibraryViewModel;
   time: { elapsed: string; clock: string };
   open?: 'popover';
+  /** Renders the slideshow window with the forwarding cursor at a fraction of #viewer. */
+  audience?: { cursor: [number, number]; darkSlide?: boolean };
 };
 
 const fixture = (window as unknown as { __fixture: Fixture }).__fixture;
@@ -35,7 +38,7 @@ function thumbnail(spec: string): string {
 }
 
 /** Placeholder slide documents that mirror the mock's synthetic deck. */
-function slideDocument(page: number, shown: number): string {
+function slideDocument(page: number, shown: number, dark = false): string {
   const body =
     page === 12
       ? `<h4>書き込み遅延の内訳</h4><ul>${[
@@ -55,7 +58,7 @@ function slideDocument(page: number, shown: number): string {
             ? '<h4>計測環境</h4><ul><li>3 ノード、NVMe SSD、10GbE</li><li>書き込み 4KB、同時接続 64</li></ul>'
             : `<div class="title"><h4>${page}</h4><p>佐藤 遥 · 2026/11/18</p></div>`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;height:100%;overflow:hidden;background:#fff;color:#1b1b1b;font-family:system-ui,'Noto Sans CJK JP',sans-serif}
+html,body{margin:0;height:100%;overflow:hidden;background:${dark ? '#101c2c' : '#fff'};color:${dark ? '#f2f4f7' : '#1b1b1b'};font-family:system-ui,'Noto Sans CJK JP',sans-serif}
 body{position:relative;padding:7vw;box-sizing:border-box}
 h4{margin:0 0 3.5vw;font-size:4.4vw;font-weight:500;line-height:1.25}
 ul{margin:0;padding:0 0 0 3vw;font-size:2.5vw;line-height:2}
@@ -68,25 +71,39 @@ ul{margin:0;padding:0 0 0 3vw;font-size:2.5vw;line-height:2}
 }
 
 document.documentElement.dataset.theme = fixture.theme;
-document.body.classList.add('presenter');
-mountPresenterView();
-
 const vm = fixture.presenter;
 const deck = document.getElementById('deck') as HTMLIFrameElement;
-deck.srcdoc = slideDocument(vm.page, vm.clickIndex);
-const preview = document.getElementById('next-preview') as HTMLIFrameElement;
-if (vm.next.kind !== 'end') preview.srcdoc = slideDocument(vm.next.page, vm.next.clickIndex);
 
-for (const group of fixture.library.groups)
-  for (const card of group.cards)
-    if (card.thumbnailUrl?.startsWith('fixture:')) card.thumbnailUrl = thumbnail(card.thumbnailUrl);
+function renderAudience({ cursor, darkSlide }: NonNullable<Fixture['audience']>): void {
+  document.body.classList.add('audience');
+  deck.srcdoc = slideDocument(vm.page, vm.clickIndex, darkSlide);
+  mountForwardCursor();
+  const viewer = document.getElementById('viewer')!.getBoundingClientRect();
+  showForwardCursor(cursor[0] * viewer.width, cursor[1] * viewer.height);
+}
 
-renderPresenter(vm);
-renderLibrary(fixture.library);
-renderTime(fixture.time.elapsed, fixture.time.clock);
-// Rendering twice must give the same DOM.
-renderPresenter(vm);
-renderLibrary(fixture.library);
+function renderPresenterWindow(): void {
+  document.body.classList.add('presenter');
+  mountPresenterView();
+  deck.srcdoc = slideDocument(vm.page, vm.clickIndex);
+  const preview = document.getElementById('next-preview') as HTMLIFrameElement;
+  if (vm.next.kind !== 'end') preview.srcdoc = slideDocument(vm.next.page, vm.next.clickIndex);
 
-if (fixture.open === 'popover') document.getElementById('slideshow-chip')!.click();
+  for (const group of fixture.library.groups)
+    for (const card of group.cards)
+      if (card.thumbnailUrl?.startsWith('fixture:'))
+        card.thumbnailUrl = thumbnail(card.thumbnailUrl);
+
+  renderPresenter(vm);
+  renderLibrary(fixture.library);
+  renderTime(fixture.time.elapsed, fixture.time.clock);
+  // Rendering twice must give the same DOM.
+  renderPresenter(vm);
+  renderLibrary(fixture.library);
+
+  if (fixture.open === 'popover') document.getElementById('slideshow-chip')!.click();
+}
+
+if (fixture.audience) renderAudience(fixture.audience);
+else renderPresenterWindow();
 (window as unknown as { __fixtureReady: boolean }).__fixtureReady = true;

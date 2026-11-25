@@ -812,6 +812,28 @@ iframe.native-standby {
   opacity: 0 !important;
   pointer-events: none;
 }
+#forward-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: clamp(12px, 1.25vw, 24px);
+  height: clamp(12px, 1.25vw, 24px);
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #ff3355;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 35%),
+    0 1px 4px rgb(0 0 0 / 45%);
+  pointer-events: none;
+}
+#forward-cursor[data-idle='true'] {
+  opacity: 0;
+  transition: opacity 300ms ease-out;
+}
+body:not(.audience) #forward-cursor {
+  display: none;
+}
 #blackout {
   position: absolute;
   inset: 0;
@@ -1185,6 +1207,13 @@ iframe.native-standby {
   border-color: var(--text);
   background: var(--text);
   color: var(--surface);
+}
+/* Forwarding is on most of the time, so its pressed look stays quieter than the blackout's. */
+#forward-toggle[aria-pressed='true'],
+#forward-toggle[aria-pressed='true']:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
 }
 .controls-space {
   flex: 1;
@@ -1655,6 +1684,9 @@ input[type='radio']:disabled {
   cursor: default;
 }
 @media (prefers-reduced-motion: reduce) {
+  #forward-cursor[data-idle='true'] {
+    transition: none;
+  }
   .spinner,
   #slideshow-chip[data-phase='checking'] .chip-indicator {
     animation-duration: 3s;

@@ -11,6 +11,8 @@ const paths: Record<string, string> = {
   // Monitor with a slash (candidate 3 of the blackout icon study).
   blackout:
     '<rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M12 16.5V20m-4 0h8"/><path d="M5 21.5 19 2.5"/>',
+  // Arrow cursor for forwarding the presenter's mouse to the slideshow.
+  pointer: '<path d="M6 3.5v15l3.9-3.7 2.5 5.7 2.4-1-2.5-5.6h5.2z"/>',
   play: '<path d="m8 5 11 7-11 7z"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
   reset: '<path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/>',
