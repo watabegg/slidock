@@ -5,6 +5,7 @@ import type {
   NativeClickElement,
   NativeFrameState,
   NativeNavigationAction,
+  NativePointerSample,
   NativeRenderedReport,
 } from './wire.js';
 
@@ -22,6 +23,57 @@ function isNonNegativeSafeInteger(value: unknown): value is number {
 
 export function isNativeNavigationAction(value: unknown): value is NativeNavigationAction {
   return value === 'next' || value === 'previous' || value === 'toggleBlackout';
+}
+
+const pointerKinds = new Set(['move', 'down', 'up', 'cancel', 'click', 'wheel', 'leave']);
+const wheelFields = ['dx', 'dy', 'dz', 'deltaMode'];
+const pointerFields = new Set([
+  'kind',
+  'u',
+  'v',
+  'w',
+  'h',
+  'button',
+  'buttons',
+  'mods',
+  'page',
+  'clickIndex',
+  ...wheelFields,
+]);
+
+function inRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && value >= min && value <= max;
+}
+
+export function isNativePointerSample(value: unknown): value is NativePointerSample {
+  return (
+    isRecord(value) &&
+    Object.keys(value).every((field) => pointerFields.has(field)) &&
+    typeof value.kind === 'string' &&
+    pointerKinds.has(value.kind) &&
+    inRange(value.u, -4, 5) &&
+    inRange(value.v, -4, 5) &&
+    inRange(value.w, 0, 16384) &&
+    value.w > 0 &&
+    inRange(value.h, 0, 16384) &&
+    value.h > 0 &&
+    inRange(value.button, -1, 4) &&
+    Number.isInteger(value.button) &&
+    inRange(value.buttons, 0, 31) &&
+    Number.isInteger(value.buttons) &&
+    inRange(value.mods, 0, 15) &&
+    Number.isInteger(value.mods) &&
+    isPositiveSafeInteger(value.page) &&
+    isNonNegativeSafeInteger(value.clickIndex) &&
+    wheelFields.every((field) => {
+      if (!Object.hasOwn(value, field)) return true;
+      if (value.kind !== 'wheel') return false;
+      const delta = value[field];
+      return field === 'deltaMode'
+        ? delta === 0 || delta === 1 || delta === 2
+        : inRange(delta, -100000, 100000);
+    })
+  );
 }
 
 export function isNativeFrameState(value: unknown): value is NativeFrameState {

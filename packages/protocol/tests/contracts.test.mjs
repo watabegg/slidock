@@ -280,3 +280,42 @@ test('bridge public export is a standalone classic script', async () => {
   assert.match(source, /nativeBridgeReady/u);
   assert.doesNotMatch(source, /^\s*(?:import|export)\s/mu);
 });
+
+test('native pointer samples validate ranges and allow wheel fields only on wheel', async () => {
+  const { isNativePointerSample } = await import('../dist/contracts/index.js');
+  const move = {
+    kind: 'move',
+    u: -4,
+    v: 5,
+    w: 1,
+    h: 16384,
+    button: -1,
+    buttons: 31,
+    mods: 15,
+    page: 1,
+    clickIndex: 0,
+  };
+  assert.ok(isNativePointerSample(move));
+  assert.ok(
+    isNativePointerSample({ ...move, kind: 'wheel', dx: 0, dy: -120, dz: 0, deltaMode: 0 }),
+  );
+  for (const fields of [
+    { kind: 'reset' },
+    { u: NaN },
+    { v: -Infinity },
+    { v: 5.1 },
+    { w: 0 },
+    { h: 16385 },
+    { button: -2 },
+    { buttons: 32 },
+    { mods: 1.5 },
+    { page: 0 },
+    { clickIndex: -1 },
+    { dx: 0 },
+    { deltaMode: undefined },
+    { other: 0 },
+    { kind: 'wheel', dy: Infinity },
+    { kind: 'wheel', deltaMode: 3 },
+  ])
+    assert.equal(isNativePointerSample({ ...move, ...fields }), false, JSON.stringify(fields));
+});

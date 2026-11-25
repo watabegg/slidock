@@ -1,5 +1,28 @@
 export type NativeNavigationAction = 'next' | 'previous' | 'toggleBlackout';
 
+export type NativePointerKind = 'move' | 'down' | 'up' | 'cancel' | 'click' | 'wheel' | 'leave';
+
+export interface NativePointerSample {
+  kind: NativePointerKind;
+  u: number;
+  v: number;
+  w: number;
+  h: number;
+  button: number;
+  buttons: number;
+  mods: number;
+  dx?: number;
+  dy?: number;
+  dz?: number;
+  deltaMode?: 0 | 1 | 2;
+  page: number;
+  clickIndex: number;
+}
+
+export type NativePointerReplay =
+  | NativePointerSample
+  | (Omit<NativePointerSample, 'kind'> & { kind: 'reset' });
+
 export interface NativeFrameState {
   deckId: string;
   page: number;
@@ -9,6 +32,7 @@ export interface NativeFrameState {
 
 export interface NativeBridgeReady {
   protocolVersion: number;
+  pointerProtocol?: number;
   deckId: string;
   documentToken: string;
   mount: string | null;

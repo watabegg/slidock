@@ -317,3 +317,87 @@ test('failed and superseded preparations leave the active session and reject the
   assert.equal(controller.active.frame, frame);
   assert.equal(controller.latest.deckId, initial.deckId);
 });
+
+const pointerSample = {
+  kind: 'move',
+  u: 0.5,
+  v: 0.5,
+  w: 960,
+  h: 540,
+  button: -1,
+  buttons: 0,
+  mods: 0,
+  page: 1,
+  clickIndex: 0,
+};
+function pointerReady(frame, session, token) {
+  const event = readyEvent(frame, session, token);
+  event.data.nativeBridgeReady.pointerProtocol = 1;
+  return event;
+}
+
+test('pointer capture and replay are limited to the authenticated active main frame', async () => {
+  const { controller, frame } = createController();
+  const accepted = [];
+  controller.callbacks.onPointer = (event) => accepted.push(event);
+  const initial = state();
+  controller.update(initial);
+  controller.setPointerCapture(true);
+  controller.replayPointer(pointerSample);
+  assert.equal(frame.messages.length, 0);
+  controller.message(readyEvent(frame, initial, 'old'));
+  assert.equal(controller.pointerSupported(), false, 'pre-forwarding bridge stays playable');
+  const data = { nativePointer: pointerSample, documentToken: 'old' };
+  const original = { source: frame.contentWindow, origin: 'https://slides.example.test', data };
+  controller.message(original);
+  assert.equal(accepted.length, 0);
+  controller.message(pointerReady(frame, initial, 'first'));
+  assert.equal(controller.pointerSupported(), true);
+  assert.equal(frame.messages.at(-1)[0].nativePointerCapture, true);
+  controller.message(original);
+  controller.message({
+    ...original,
+    origin: 'https://wrong.test',
+    data: { ...data, documentToken: 'first' },
+  });
+  controller.message({
+    ...original,
+    data: { ...data, documentToken: 'first', nativePointer: { ...pointerSample, h: 0 } },
+  });
+  controller.preview = true;
+  controller.message({ ...original, data: { ...data, documentToken: 'first' } });
+  assert.equal(accepted.length, 0);
+  controller.preview = false;
+  controller.message({ ...original, data: { ...data, documentToken: 'first' } });
+  assert.deepEqual(accepted, [pointerSample]);
+  controller.replayPointer(pointerSample);
+  assert.equal(frame.messages.at(-1)[0].nativePointerReplay, pointerSample);
+
+  const candidate = state({ deckId: 'course/second', sessionRevision: 2 });
+  const preparation = controller.prepare(candidate);
+  const spare = controller.standby.frame;
+  const ready = pointerReady(spare, candidate, 'second');
+  controller.message(ready);
+  controller.message({ ...ready, data: { ...data, documentToken: 'second' } });
+  assert.equal(accepted.length, 1, 'standby never forwards');
+  assert.equal(
+    spare.messages.some(([msg]) => 'nativePointerCapture' in msg),
+    false,
+  );
+  controller.message({
+    ...ready,
+    data: {
+      nativeRendered: reportFor({
+        deckId: candidate.deckId,
+        sessionRevision: 2,
+        documentToken: 'second',
+      }),
+    },
+  });
+  assert.equal(await preparation, 'ready');
+  controller.update(candidate);
+  assert.equal(spare.messages.at(-1)[0].nativePointerCapture, true);
+  assert.equal(frame.messages.at(-1)[0].nativePointerCapture, false);
+  controller.replayPointer(pointerSample);
+  assert.equal(spare.messages.at(-1)[0].nativePointerReplay, pointerSample);
+});

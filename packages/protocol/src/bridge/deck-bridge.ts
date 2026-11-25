@@ -1,9 +1,22 @@
-import { isNativeFrameState } from '../contracts/guards.js';
-import type { NativeFrameState, NativeNavigationAction } from '../contracts/wire.js';
+import { isNativeFrameState, isNativePointerSample } from '../contracts/guards.js';
+import type {
+  NativeFrameState,
+  NativeNavigationAction,
+  NativePointerReplay,
+} from '../contracts/wire.js';
+import { deckPointer, inSlide } from './pointer.js';
 import type { NativeSlidevQueryValue, NativeSlidevRuntime } from './types.js';
 
 function isNativeMessageRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function pointerReplay(value: unknown): NativePointerReplay | undefined {
+  if (isNativePointerSample(value)) return value;
+  if (isNativeMessageRecord(value) && value.kind === 'reset') {
+    const sample = { ...value, kind: 'cancel' } as const;
+    if (isNativePointerSample(sample)) return { ...sample, kind: 'reset' };
+  }
 }
 
 (() => {
@@ -103,12 +116,19 @@ function isNativeMessageRecord(value: unknown): value is Record<string, unknown>
     },
     true,
   );
+  const pointer = deckPointer((sample) => post({ nativePointer: sample, documentToken }), preview);
   // Slidev also handles pointerdown and swipes; stop these before stock handlers.
   for (const type of ['pointerdown', 'pointerup', 'touchstart', 'touchmove', 'touchend']) {
     window.addEventListener(
       type,
       (event) => {
-        if (!editing(event.target)) event.stopImmediatePropagation();
+        if (
+          !preview &&
+          (editing(event.target) ||
+            ('pointerType' in event && event.pointerType === 'mouse' && inSlide(event.target)))
+        )
+          return;
+        event.stopImmediatePropagation();
       },
       true,
     );
@@ -124,12 +144,12 @@ function isNativeMessageRecord(value: unknown): value is Record<string, unknown>
             ? eventTarget.parentElement
             : null;
       if (!target) return;
-      if (target.closest('nav')) {
+      if (preview || target.closest('nav')) {
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
       }
-      if (editing(target) || target.closest('a,button')) return;
+      if (editing(target) || target.closest('a,button') || inSlide(target)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       // Pointer clicks do not advance a presentation; navigation uses explicit controls or keys.
@@ -244,6 +264,7 @@ function isNativeMessageRecord(value: unknown): value is Record<string, unknown>
         const canonical = new URL(location.href);
         for (const key of ['nativeMount', 'nativeProtocol', 'nativeParentOrigin'])
           canonical.searchParams.delete(key);
+        pointer.scope(state);
         post({
           nativeRendered: {
             url: canonical.href,
@@ -302,8 +323,19 @@ function isNativeMessageRecord(value: unknown): value is Record<string, unknown>
       state.deckId === deckId &&
       (!latest || state.sessionRevision > latest.sessionRevision)
     ) {
+      if (!latest || latest.page !== state.page || latest.clickIndex !== state.clickIndex)
+        pointer.scope();
       latest = { ...state };
       applyLatest();
+    }
+    if (typeof data.nativePointerCapture === 'boolean') pointer.enable(data.nativePointerCapture);
+    const replay = pointerReplay(data.nativePointerReplay);
+    if (replay) pointer.replay(replay);
+    if (Array.isArray(data.nativeTestPointer)) {
+      for (const value of data.nativeTestPointer) {
+        const sample = pointerReplay(value);
+        if (sample) pointer.test(sample);
+      }
     }
     if (typeof data.nativeTestKey === 'string') {
       window.dispatchEvent(
@@ -371,6 +403,7 @@ function isNativeMessageRecord(value: unknown): value is Record<string, unknown>
     post({
       nativeBridgeReady: {
         protocolVersion: 1,
+        pointerProtocol: 1,
         deckId,
         documentToken,
         mount: params.get('nativeMount'),

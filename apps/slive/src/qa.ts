@@ -101,7 +101,7 @@ type NativeQaElementMap = {
       search.value = '';
       search.dispatchEvent(new Event('input'));
     }
-    if (!snapshot.sourceOrigin) {
+    if (!snapshot.sourceOrigin && !snapshot.decks.some((deck) => deck.id === 'probe')) {
       const beforeSettings = await poc.invoke('settings_get');
       document.querySelector<HTMLButtonElement>('#titlebar [data-open-settings]')!.click();
       const settingsDialog = document.getElementById('settings-dialog') as HTMLDialogElement;
@@ -176,6 +176,109 @@ type NativeQaElementMap = {
       });
       return result!;
     };
+
+    if (snapshot.decks.some((deck) => deck.id === 'probe')) {
+      let audienceRevision = -1;
+      const unlisten = await window.__TAURI__.event.listen(
+        'qa-audience-rendered',
+        ({ payload }) => {
+          audienceRevision = Math.max(audienceRevision, payload);
+        },
+      );
+      const audienceRendered = () =>
+        until(() => audienceRevision === poc.getState().sessionRevision);
+      await rendered();
+      check('bridge supports pointer forwarding', poc.frames.pointerSupported());
+      const sample = (
+        kind: NativePointerSample['kind'],
+        fields: Partial<NativePointerSample> = {},
+      ): NativePointerSample => {
+        const { page, clickIndex } = poc.getState();
+        return {
+          kind,
+          page,
+          clickIndex,
+          u: 0.4,
+          v: 0.5,
+          w: 980,
+          h: 552,
+          button: ['down', 'up', 'click'].includes(kind) ? 0 : -1,
+          buttons: kind === 'down' || kind === 'move' ? 1 : 0,
+          mods: 0,
+          ...fields,
+        };
+      };
+      const pointer = (event: NativePointerSample) =>
+        element('deck').contentWindow!.postMessage({ nativeTestPointer: [event] }, '*');
+      const wheel = () => pointer(sample('wheel', { dy: -120, deltaMode: 0 }));
+      const drag = async () => {
+        pointer(sample('down'));
+        for (let step = 1; step <= 8; step++) {
+          await sleep(50);
+          pointer(sample('move', { u: 0.4 + step * 0.01, v: 0.5 + step * 0.002 }));
+        }
+        pointer(sample('up', { u: 0.48, v: 0.516 }));
+      };
+      const phase = async (name: string, operation: () => void | Promise<void>) => {
+        await report({ forwardPhase: name });
+        await operation();
+        await sleep(350);
+      };
+      await phase('hidden', async () => {
+        check('capture stays disabled with slideshow hidden', !poc.forwarding());
+        const input = {
+          ...sample('wheel', { dy: -120 }),
+          deckId: 'probe',
+          epoch: Date.now(),
+          seq: 1,
+        };
+        check(
+          'Rust rejects forwarding while hidden',
+          !(await poc.invoke('pointer_forward', { input })),
+        );
+        pointer(sample('move', { buttons: 0 }));
+      });
+      await poc.invoke('slideshow_apply', { displayIndex: null, fullscreen: false });
+      await until(() => poc.forwarding());
+      await audienceRendered();
+      await phase('drag', drag);
+      await phase('wheel', wheel);
+      await poc.invoke('capture', { label: 'audience', name: 'forward-dot', focus: false });
+      await phase('off', async () => {
+        const toggle = button('toggleForwarding');
+        if (toggle) toggle.click();
+        else poc.toggleForwarding();
+        await until(() => !poc.forwarding());
+        check('toggle OFF stops capture', !poc.forwarding());
+        wheel();
+      });
+      await phase('on', () => {
+        poc.toggleForwarding();
+        check('toggle ON restarts capture', poc.forwarding());
+        wheel();
+      });
+      await phase('blackout', async () => {
+        await poc.action('toggleBlackout');
+        check('capture stays active during blackout', poc.getState().blackout && poc.forwarding());
+        await drag();
+      });
+      await poc.action('toggleBlackout');
+      await phase('page-reset', async () => {
+        pointer(sample('down'));
+        await sleep(250);
+        await poc.action('next');
+        await rendered();
+        await audienceRendered();
+        check('changed to button slide', poc.getState().page === 2);
+      });
+      await phase('click', () => pointer(sample('click', { u: 0.48, v: 0.48 })));
+      await poc.invoke('slideshow_end');
+      await until(() => !poc.forwarding());
+      unlisten();
+      await report({ complete: true, assertions });
+      return;
+    }
+
     if (snapshot.notesMode === 'sidecar') {
       const initialRender = await rendered();
       await until(() => noteKind() === 'read');
