@@ -29,7 +29,7 @@
   --sd-hero-bg: var(--hub-hero-background, var(--sd-accent-bg));
   --sd-hero-text: var(--hub-hero-text, var(--sd-text));
   --sd-shadow: 0 8px 28px rgb(20 28 40 / 16%);
-  --sd-card-shadow: 0 4px 14px rgb(20 28 40 / 10%);
+  --sd-card-shadow: 0 2px 6px rgb(20 28 40 / 6%);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -49,7 +49,7 @@
     --sd-danger: var(--hub-danger, #ffb0a4);
     --sd-danger-bg: var(--hub-danger-bg, #3a2220);
     --sd-shadow: 0 8px 28px rgb(0 0 0 / 50%);
-    --sd-card-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+    --sd-card-shadow: 0 2px 6px rgb(0 0 0 / 22%);
     color-scheme: dark;
   }
 }
@@ -68,7 +68,7 @@
   --sd-danger: var(--hub-danger, #ffb0a4);
   --sd-danger-bg: var(--hub-danger-bg, #3a2220);
   --sd-shadow: 0 8px 28px rgb(0 0 0 / 50%);
-  --sd-card-shadow: 0 4px 14px rgb(0 0 0 / 35%);
+  --sd-card-shadow: 0 2px 6px rgb(0 0 0 / 22%);
   color-scheme: dark;
 }
 
