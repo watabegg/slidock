@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
+import { patchThumbnailScale } from './thumbnail.js';
 
 export type SlideForSanitizing = {
   note?: string;
@@ -94,6 +95,8 @@ export function patchStaticRuntimeModule({
   id: string;
   clientRoot: string;
 }): string | undefined {
+  const thumbnail = patchThumbnailScale({ code, id, clientRoot });
+  if (thumbnail !== undefined) return thumbnail;
   const mainFile = join(clientRoot, 'setup/main.ts');
   const envFile = join(clientRoot, 'env.ts');
   const rootFile = join(clientRoot, 'setup/root.ts');
@@ -205,3 +208,4 @@ export function stableJson(value: unknown): string | undefined {
 }
 
 export { patchNavControls } from './nav-controls.js';
+export { patchThumbnailScale } from './thumbnail.js';

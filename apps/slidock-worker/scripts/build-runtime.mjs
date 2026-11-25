@@ -9,6 +9,7 @@ import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
 import {
   compileContract,
   patchNavControls,
+  patchThumbnailScale,
   stableJson,
 } from '@slidock/slidev-adapter/static-runtime';
 import { snapshotRuntime } from './runtime-snapshot.mjs';
@@ -148,6 +149,8 @@ const adapter = {
   transform: {
     order: 'pre',
     handler(code, id) {
+      const thumbnail = patchThumbnailScale({ code, id, clientRoot });
+      if (thumbnail !== undefined) return thumbnail;
       const nav = patchNavControls({ code, id, clientRoot, clientVersion, homeLink });
       if (nav !== undefined) return nav;
       const sourceId = id.split('?')[0];

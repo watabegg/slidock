@@ -1,0 +1,701 @@
+{
+  "date": "2026-11-25",
+  "scope": "thumbnail edge capture; no deployment",
+  "slidevVersions": [
+    "52.15.2",
+    "53.0.0"
+  ],
+  "checks": {
+    "pnpm check": 0,
+    "pnpm --filter @slidock/slidev-adapter test": 0,
+    "pnpm --filter @slidock/slidock test (within pnpm check)": 0,
+    "pnpm --filter @slidock/renderer-playwright test": 0,
+    "pnpm --filter @slidock/adapter-cloudflare test": 0,
+    "node --test apps/slidock-worker/tests/thumbnail.test.mjs": 0,
+    "pnpm format:check": 0,
+    "rtk proxy pnpm lint": 0,
+    "pnpm build:slidock": 0,
+    "node apps/slidock-worker/scripts/build-runtime.mjs": 0,
+    "pnpm --filter @slidock/slidock test": 0
+  },
+  "earlierFailures": [
+    {
+      "command": "pnpm --filter @slidock/slidock test",
+      "exitCode": 1,
+      "reason": "New test fixture initially nested outDir under sourceRoot; fixed fixture."
+    },
+    {
+      "command": "node --test packages/slidock/tests/thumbnail-edges.test.mjs",
+      "exitCode": 1,
+      "reason": "Detected transformed top-edge antialiasing, including the fitted axis of 4:3. Added a one-device-pixel margin."
+    },
+    {
+      "command": "pnpm --filter @slidock/slidock test",
+      "exitCode": 1,
+      "reason": "Existing relative-images HMR wait timed out during concurrent builds; subsequent pnpm check passed all 87 Slidock tests."
+    }
+  ],
+  "probe": [
+    {
+      "dpr": 0.5,
+      "thumbnail": false,
+      "file": "probe-0.5-false.png",
+      "box": {
+        "x": 0.86956787109375,
+        "y": 0,
+        "width": 1278.2608032226562,
+        "height": 720
+      },
+      "dimensions": [
+        640,
+        360
+      ],
+      "edgeMidpoints": [
+        [
+          145,
+          145,
+          145
+        ],
+        [
+          145,
+          145,
+          145
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    {
+      "dpr": 0.5,
+      "thumbnail": true,
+      "file": "probe-0.5-true.png",
+      "box": {
+        "x": -2.68115234375,
+        "y": -2,
+        "width": 1285.3623046875,
+        "height": 724
+      },
+      "dimensions": [
+        640,
+        360
+      ],
+      "edgeMidpoints": [
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    {
+      "dpr": 1,
+      "thumbnail": false,
+      "file": "probe-1-false.png",
+      "box": {
+        "x": 0.86956787109375,
+        "y": 0,
+        "width": 1278.2608032226562,
+        "height": 720
+      },
+      "dimensions": [
+        1280,
+        720
+      ],
+      "edgeMidpoints": [
+        [
+          33,
+          33,
+          33
+        ],
+        [
+          33,
+          33,
+          33
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    {
+      "dpr": 1,
+      "thumbnail": true,
+      "file": "probe-1-true.png",
+      "box": {
+        "x": -1,
+        "y": -1.053070068359375,
+        "width": 1282,
+        "height": 722.1061706542969
+      },
+      "dimensions": [
+        1280,
+        720
+      ],
+      "edgeMidpoints": [
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    {
+      "dpr": 2,
+      "thumbnail": false,
+      "file": "probe-2-false.png",
+      "box": {
+        "x": 0.86956787109375,
+        "y": 0,
+        "width": 1278.2608032226562,
+        "height": 720
+      },
+      "dimensions": [
+        2560,
+        1440
+      ],
+      "edgeMidpoints": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    },
+    {
+      "dpr": 2,
+      "thumbnail": true,
+      "file": "probe-2-true.png",
+      "box": {
+        "x": -0.5,
+        "y": -0.77142333984375,
+        "width": 1281,
+        "height": 721.5428466796875
+      },
+      "dimensions": [
+        2560,
+        1440
+      ],
+      "edgeMidpoints": [
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ]
+    }
+  ],
+  "officialThemeCaptures": [
+    {
+      "path": "static",
+      "deck": "Apple Basic/example",
+      "file": "static-Apple_Basic_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "static",
+      "deck": "Bricks/example",
+      "file": "static-Bricks_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "static",
+      "deck": "Default/example",
+      "file": "static-Default_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "16,25,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "37,39,58"
+      }
+    },
+    {
+      "path": "static",
+      "deck": "Seriph/example",
+      "file": "static-Seriph_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "16,25,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "37,39,58"
+      }
+    },
+    {
+      "path": "static",
+      "deck": "Shibainu/example",
+      "file": "static-Shibainu_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "191,146,107",
+        "right": "191,146,107",
+        "top": "191,146,107",
+        "bottom": "191,146,107"
+      }
+    },
+    {
+      "path": "dev",
+      "deck": "Apple Basic/example",
+      "file": "dev-Apple_Basic_example.png",
+      "width": 638,
+      "height": 360,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "dev",
+      "deck": "Bricks/example",
+      "file": "dev-Bricks_example.png",
+      "width": 638,
+      "height": 360,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "dev",
+      "deck": "Default/example",
+      "file": "dev-Default_example.png",
+      "width": 638,
+      "height": 360,
+      "midpoints": {
+        "left": "16,26,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "38,39,59"
+      }
+    },
+    {
+      "path": "dev",
+      "deck": "Seriph/example",
+      "file": "dev-Seriph_example.png",
+      "width": 638,
+      "height": 360,
+      "midpoints": {
+        "left": "16,26,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "38,39,59"
+      }
+    },
+    {
+      "path": "dev",
+      "deck": "Shibainu/example",
+      "file": "dev-Shibainu_example.png",
+      "width": 638,
+      "height": 360,
+      "midpoints": {
+        "left": "18,18,18",
+        "right": "18,18,18",
+        "top": "18,18,18",
+        "bottom": "18,18,18"
+      }
+    },
+    {
+      "path": "baseline-viewport",
+      "deck": "Apple Basic",
+      "file": "baseline-viewport-Apple_Basic.png",
+      "width": 1280,
+      "height": 720,
+      "midpoints": {
+        "left": "33,33,33",
+        "right": "33,33,33",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "fixed-viewport",
+      "deck": "Apple Basic",
+      "file": "fixed-viewport-Apple_Basic.png",
+      "width": 1280,
+      "height": 720,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "cloudflare-local-binding",
+      "deck": "Apple Basic/example",
+      "file": "cloudflare-local-binding-Apple_Basic_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "cloudflare-local-binding",
+      "deck": "Bricks/example",
+      "file": "cloudflare-local-binding-Bricks_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "cloudflare-local-binding",
+      "deck": "Default/example",
+      "file": "cloudflare-local-binding-Default_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "16,25,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "37,39,58"
+      }
+    },
+    {
+      "path": "cloudflare-local-binding",
+      "deck": "Seriph/example",
+      "file": "cloudflare-local-binding-Seriph_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "16,25,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "37,39,58"
+      }
+    },
+    {
+      "path": "cloudflare-local-binding",
+      "deck": "Shibainu/example",
+      "file": "cloudflare-local-binding-Shibainu_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "191,146,107",
+        "right": "191,146,107",
+        "top": "191,146,107",
+        "bottom": "191,146,107"
+      }
+    },
+    {
+      "path": "renderer-playwright",
+      "deck": "Apple-Basic/example",
+      "file": "renderer-playwright-Apple_Basic_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "renderer-playwright",
+      "deck": "Bricks/example",
+      "file": "renderer-playwright-Bricks_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "255,255,255",
+        "right": "255,255,255",
+        "top": "255,255,255",
+        "bottom": "255,255,255"
+      }
+    },
+    {
+      "path": "renderer-playwright",
+      "deck": "Default/example",
+      "file": "renderer-playwright-Default_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "16,25,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "37,39,58"
+      }
+    },
+    {
+      "path": "renderer-playwright",
+      "deck": "Seriph/example",
+      "file": "renderer-playwright-Seriph_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "16,25,42",
+        "right": "38,48,67",
+        "top": "23,43,59",
+        "bottom": "37,39,58"
+      }
+    },
+    {
+      "path": "renderer-playwright",
+      "deck": "Shibainu/example",
+      "file": "renderer-playwright-Shibainu_example.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": "191,146,107",
+        "right": "191,146,107",
+        "top": "191,146,107",
+        "bottom": "191,146,107"
+      }
+    }
+  ],
+  "serverRuntimeCaptures": [
+    {
+      "file": "server-runtime-Default.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": [
+          145,
+          145,
+          145
+        ],
+        "right": [
+          145,
+          145,
+          145
+        ],
+        "top": [
+          170,
+          170,
+          170
+        ],
+        "bottom": [
+          119,
+          119,
+          119
+        ]
+      },
+      "maxAdjacentColumnDifference": {
+        "left": 1,
+        "right": 1
+      }
+    },
+    {
+      "file": "server-runtime-cloudflare-Default.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": [
+          145,
+          145,
+          145
+        ],
+        "right": [
+          145,
+          145,
+          145
+        ],
+        "top": [
+          170,
+          170,
+          170
+        ],
+        "bottom": [
+          119,
+          119,
+          119
+        ]
+      },
+      "maxAdjacentColumnDifference": {
+        "left": 1,
+        "right": 1
+      }
+    },
+    {
+      "file": "server-runtime-cloudflare-white.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": [
+          255,
+          255,
+          255
+        ],
+        "right": [
+          255,
+          255,
+          255
+        ],
+        "top": [
+          255,
+          255,
+          255
+        ],
+        "bottom": [
+          255,
+          255,
+          255
+        ]
+      },
+      "maxAdjacentColumnDifference": {
+        "left": 0,
+        "right": 0
+      }
+    },
+    {
+      "file": "server-runtime-white.png",
+      "width": 1200,
+      "height": 675,
+      "midpoints": {
+        "left": [
+          255,
+          255,
+          255
+        ],
+        "right": [
+          255,
+          255,
+          255
+        ],
+        "top": [
+          255,
+          255,
+          255
+        ],
+        "bottom": [
+          255,
+          255,
+          255
+        ]
+      },
+      "maxAdjacentColumnDifference": {
+        "left": 0,
+        "right": 0
+      }
+    }
+  ],
+  "fourByThree": {
+    "bothVersions": "1200x675 output; left/right midpoint black letterboxes; top/bottom/center white"
+  },
+  "limitations": [
+    "Actual Cloudflare Browser Run service and Access not invoked; local Chromium quickAction substitute and adapter/Worker unit tests only.",
+    "Official static-site renderer fixture adds the server-only readiness marker and uses Apple-Basic/example instead of Apple Basic/example because server IDs forbid spaces.",
+    "Real shared server runtime additionally checked with white deck and adapted Default example; complete server image fidelity not asserted.",
+    "Existing dev server at 127.0.0.1:4174 reused without restart. Preexisting inward clip emits 638x360 though dev catalog reports 640x360; this task preserves that existing behavior.",
+    "No packed, portable, native UI regression suites or cloud deployment."
+  ],
+  "rawEvidence": "artifacts/thumb-fix/",
+  "workerLocalCli": {
+    "exitCode": 0,
+    "png": "artifacts/thumb-fix/server-runtime-worker-local-white.png",
+    "dimensions": [
+      1200,
+      675
+    ],
+    "allFourEdges": [
+      255,
+      255,
+      255
+    ],
+    "server": "Loopback-only shared Node server with local mutations enabled; actual local-thumbnail CLI capture and PUT verified."
+  }
+}

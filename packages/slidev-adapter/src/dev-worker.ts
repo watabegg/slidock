@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import type { Server } from 'node:http';
 import { resolveRuntime } from './runtime.js';
 import { patchNavControls } from './nav-controls.js';
+import { patchThumbnailScale } from './thumbnail.js';
 import {
   compileContract,
   patchSlidevImageImports,
@@ -75,6 +76,8 @@ async function start() {
           name: 'slidock:nav-controls',
           enforce: 'pre',
           transform(code: string, id: string) {
+            const thumbnail = patchThumbnailScale({ code, id, clientRoot: options.clientRoot });
+            if (thumbnail !== undefined) return thumbnail;
             if (!input.homeLink) return;
             return patchNavControls({
               code,

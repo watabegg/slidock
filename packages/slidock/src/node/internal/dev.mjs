@@ -394,8 +394,24 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
               timeout: 60_000,
             });
             await waitForRenderedSlide(page, deck.id);
-            return await page.locator('.slidev-page[data-slidev-no="1"]').screenshot({
+            // The slide box is rarely pixel-aligned (980×552 is not exactly 16:9), so clip
+            // inward to keep the container background out of the thumbnail's edges.
+            const box = await page
+              .locator('.slidev-page[data-slidev-no="1"]')
+              .boundingBox({ timeout: 15_000 });
+            if (!box) throw new Error('first slide has no layout box');
+            // Align to device pixels: at deviceScaleFactor 0.5 one pixel is 2 CSS px.
+            const step = 2;
+            const x = Math.ceil(box.x / step) * step;
+            const y = Math.ceil(box.y / step) * step;
+            return await page.screenshot({
               timeout: 15_000,
+              clip: {
+                x,
+                y,
+                width: Math.floor((box.x + box.width) / step) * step - x,
+                height: Math.floor((box.y + box.height) / step) * step - y,
+              },
             });
           } catch (error) {
             const state = await page

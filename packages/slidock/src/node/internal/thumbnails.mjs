@@ -238,8 +238,9 @@ async function generateDeckThumbnail({
     if (failures.length)
       throw new Error(`deck ${deck.id} has browser request errors: ${failures.join('; ')}`);
 
-    const screenshot = await page.locator(SLIDE_SELECTOR).screenshot({
+    const screenshot = await page.screenshot({
       type: 'png',
+      fullPage: false,
       animations: 'disabled',
       caret: 'hide',
       scale: 'css',

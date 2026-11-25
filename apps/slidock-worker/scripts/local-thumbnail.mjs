@@ -172,8 +172,9 @@ async function captureLocalPng(chromium, entry) {
     }
 
     await waitForRenderedSlide(page);
-    const bytes = await page.locator(SLIDE_SELECTOR).screenshot({
+    const bytes = await page.screenshot({
       type: 'png',
+      fullPage: false,
       animations: 'disabled',
       caret: 'hide',
       scale: 'css',
