@@ -131,6 +131,15 @@ export type PresenterViewModel = {
     swapSlideshow: boolean;
     endSlideshow: boolean;
     editNote: boolean;
+    /** 資料を開いていて、切替中でなく、forwarding.supported */
+    forwarding: boolean;
+  };
+  /** スライドショーへの操作の反映 */
+  forwarding: {
+    /** 切替ボタンの状態。既定 true */
+    on: boolean;
+    /** 表示中の資料の bridge が pointerProtocol 1 を返した */
+    supported: boolean;
   };
   note: NoteState;
   /** 現在ページ以外の下書き。ページ昇順 */

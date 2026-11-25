@@ -73,7 +73,12 @@
       "startSlideshow": true,
       "swapSlideshow": true,
       "endSlideshow": true,
-      "editNote": true
+      "editNote": true,
+      "forwarding": true
+    },
+    "forwarding": {
+      "on": true,
+      "supported": true
     },
     "note": {
       "deckId": "zemi/storage-latency-3",

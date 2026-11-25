@@ -113,7 +113,11 @@ async function mountApp(): Promise<void> {
         next: opened && !pending && (state.page < totals.length || state.clickIndex < clickTotal),
         timer: opened && !pending,
         editNote: note.kind === 'read' && !pending,
+        // TODO(input-forward logic lane): opened && !pending && supported
+        forwarding: true,
       },
+      // TODO(input-forward logic lane): real state
+      forwarding: { on: true, supported: true },
       note,
       drafts: notes!.summaries(state.deckId, state.page),
       leave: leave!.state,
