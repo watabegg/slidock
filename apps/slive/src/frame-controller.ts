@@ -3,6 +3,7 @@ import {
   isNativeBridgeFailure,
   isNativeBridgeReady,
   isNativeNavigationAction,
+  isNativePointerSample,
   isNativeRenderedReport,
 } from '@slidock/protocol/contracts';
 
@@ -11,6 +12,7 @@ interface NativeFrameSlot {
   frame: HTMLIFrameElement;
   deckId: string | null;
   ready: boolean;
+  pointerProtocol: boolean;
   failed: boolean;
   token: string | null;
   mount: string | null;
@@ -23,6 +25,7 @@ interface NativeFrameSlot {
 interface NativeFrameControllerCallbacks {
   onRendered: (report: NativeRenderedReport, origin: string) => void;
   onEscape: () => void;
+  onPointer: (sample: NativePointerSample) => void;
   onInput: (action: NativeNavigationAction) => void;
   onDiagnostic: (diagnostic: NativeBridgeDiagnostic, origin: string) => void;
   onError: (message: string) => void;
@@ -37,6 +40,7 @@ interface NativeFrameMessage {
   nativeFailure?: NativeBridgeFailure;
   nativeDiagnostic?: NativeBridgeDiagnostic;
   nativeEscape?: boolean;
+  nativePointer?: NativePointerSample;
   nativeInput?: NativeNavigationAction;
   documentToken?: string;
   nativeRendered?: NativeRenderedReport;
@@ -50,6 +54,7 @@ function isNativeFrameMessage(value: unknown): value is NativeFrameMessage {
     (!Object.hasOwn(data, 'nativeFailure') || isNativeBridgeFailure(data.nativeFailure)) &&
     (!Object.hasOwn(data, 'nativeDiagnostic') || isNativeBridgeDiagnostic(data.nativeDiagnostic)) &&
     (!Object.hasOwn(data, 'nativeEscape') || data.nativeEscape === true) &&
+    (!Object.hasOwn(data, 'nativePointer') || isNativePointerSample(data.nativePointer)) &&
     (!Object.hasOwn(data, 'nativeInput') || isNativeNavigationAction(data.nativeInput)) &&
     (!Object.hasOwn(data, 'documentToken') || typeof data.documentToken === 'string') &&
     (!Object.hasOwn(data, 'nativeRendered') || isNativeRenderedReport(data.nativeRendered))
@@ -64,6 +69,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   declare active: NativeFrameSlot;
   declare standby: NativeFrameSlot | null;
   declare latest: NativeSession | null;
+  private capturePointer = false;
   private preparation: {
     slot: NativeFrameSlot;
     state: NativeSession;
@@ -80,6 +86,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       decks,
       onRendered = () => {},
       onInput = () => {},
+      onPointer = () => {},
       onEscape = () => {},
       onDiagnostic = () => {},
       onError = () => {},
@@ -87,7 +94,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   ) {
     this.origin = origin;
     this.decks = decks ?? [];
-    this.callbacks = { onRendered, onInput, onEscape, onDiagnostic, onError };
+    this.callbacks = { onRendered, onInput, onPointer, onEscape, onDiagnostic, onError };
     this.preview = frame.id === 'next-preview';
     this.active = this.slot(frame);
     this.standby = null;
@@ -125,6 +132,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       frame,
       deckId: null,
       ready: false,
+      pointerProtocol: false,
       failed: false,
       token: null,
       mount: null,
@@ -221,6 +229,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     this.cancel(target);
     target.deckId = state.deckId;
     target.ready = false;
+    target.pointerProtocol = false;
     target.failed = false;
     target.token = null;
     target.mount = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -317,8 +326,10 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
         this.stats.documentTokens.push(ready.documentToken);
       }
       slot.ready = true;
+      slot.pointerProtocol = ready.pointerProtocol === 1;
       slot.token = ready.documentToken;
       this.send(slot);
+      if (slot === this.active) this.syncPointerCapture(slot, this.capturePointer);
     }
     if (data.nativeDiagnostic) this.callbacks.onDiagnostic(data.nativeDiagnostic, event.origin);
     if (
@@ -341,6 +352,13 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       if (data.nativeEscape) this.callbacks.onEscape();
       else if (data.nativeInput) this.callbacks.onInput(data.nativeInput);
     }
+    if (
+      data.nativePointer &&
+      data.documentToken === slot.token &&
+      slot === this.active &&
+      this.pointerSupported()
+    )
+      this.callbacks.onPointer(data.nativePointer);
     if (data.nativeRendered) {
       const report = data.nativeRendered;
       const desired = slot.desired;
@@ -389,6 +407,36 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     return true;
   }
 
+  pointerSupported(): boolean {
+    const slot = this.active;
+    return (
+      !this.preview &&
+      slot.ready &&
+      !slot.failed &&
+      slot.pointerProtocol &&
+      slot.deckId === this.latest?.deckId
+    );
+  }
+
+  private postPointer(slot: NativeFrameSlot, data: object): void {
+    slot.frame.contentWindow?.postMessage(data, this.origin.startsWith('http') ? this.origin : '*');
+  }
+
+  private syncPointerCapture(slot: NativeFrameSlot, enabled: boolean): void {
+    if (!this.preview && slot.ready && slot.pointerProtocol)
+      this.postPointer(slot, { nativePointerCapture: enabled });
+  }
+
+  setPointerCapture(enabled: boolean): void {
+    if (enabled === this.capturePointer) return;
+    this.capturePointer = enabled;
+    this.syncPointerCapture(this.active, enabled && this.pointerSupported());
+  }
+
+  replayPointer(event: NativePointerReplay): void {
+    if (this.pointerSupported()) this.postPointer(this.active, { nativePointerReplay: event });
+  }
+
   private promote(slot: NativeFrameSlot): void {
     const old = this.active;
     const focused = document.activeElement === old.frame;
@@ -401,8 +449,10 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     slot.frame.classList.remove('native-standby');
     slot.frame.removeAttribute('aria-hidden');
     if (!this.preview) slot.frame.removeAttribute('tabindex');
+    this.syncPointerCapture(old, false);
     this.active = slot;
     this.standby = old;
+    this.syncPointerCapture(slot, this.capturePointer);
     this.stats.swaps++;
     this.cancel(old);
     if (focused && !this.preview) slot.frame.focus();

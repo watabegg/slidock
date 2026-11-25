@@ -1,5 +1,6 @@
 use serde::Serialize;
 use slive::config::ConfigWriteLock;
+use slive::input_forward::PointerForward;
 use slive::local_notes::LocalNotesDocument;
 use slive_core::{
     Action, Controller, Deck, DeckSwitch, Input, NotesDocument, Session, SidecarNotes,
@@ -173,6 +174,38 @@ pub(crate) fn transition(
         emit_session(&app, &c.session);
     }
     Ok(c.session.clone())
+}
+
+#[tauri::command]
+pub(crate) fn pointer_forward(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: tauri::State<Runtime>,
+    input: serde_json::Value,
+) -> Result<bool, UiError> {
+    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    let input: PointerForward =
+        serde_json::from_value(input).map_err(|_| UiErrorCode::InvalidRequest)?;
+    if !input.validate() {
+        return Err(UiErrorCode::InvalidRequest.into());
+    }
+    let slideshow = state
+        .slideshow
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    let controller = state
+        .controller
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    if slideshow.state.actual.visible != Some(true)
+        || controller.deck_switch.is_pending()
+        || !input.in_scope(&controller.session)
+    {
+        return Ok(false);
+    }
+    app.emit_to("audience", "pointer-forward", &input)
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    Ok(true)
 }
 
 pub(crate) fn emit_session(app: &tauri::AppHandle, session: &Session) {
@@ -409,6 +442,7 @@ pub(crate) async fn capture(
     state: tauri::State<'_, Runtime>,
     label: String,
     name: String,
+    focus: Option<bool>,
 ) -> Result<String, String> {
     require_presenter(&window)?;
     if !matches!(label.as_str(), "audience" | "presenter")
@@ -425,7 +459,9 @@ pub(crate) async fn capture(
         .ok_or("config path has no parent directory")?
         .join(&image_name);
     target.show().map_err(|e| e.to_string())?;
-    target.set_focus().map_err(|e| e.to_string())?;
+    if focus.unwrap_or(true) {
+        target.set_focus().map_err(|e| e.to_string())?;
+    }
     tauri::async_runtime::spawn_blocking(|| {
         std::thread::sleep(std::time::Duration::from_millis(500))
     })
@@ -458,7 +494,12 @@ pub(crate) async fn capture(
 }
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
-pub(crate) fn capture(_window: WebviewWindow, _label: String, _name: String) -> Result<(), String> {
+pub(crate) fn capture(
+    _window: WebviewWindow,
+    _label: String,
+    _name: String,
+    _focus: Option<bool>,
+) -> Result<(), String> {
     Err("capture is Linux PoC only".into())
 }
 #[tauri::command]
@@ -497,6 +538,17 @@ pub(crate) fn qa_control_url(window: WebviewWindow) -> Result<String, String> {
 pub(crate) fn viewer_ready(window: WebviewWindow, report: serde_json::Value) -> Result<(), String> {
     require_window(&window)?;
     println!("VIEWER_READY {} {}", window.label(), report);
+    if window.label() == "audience"
+        && std::env::var_os("NATIVE_POC_QA").is_some()
+        && report.get("loaded").and_then(serde_json::Value::as_bool) == Some(true)
+        && let Some(revision) = report
+            .get("sessionRevision")
+            .and_then(serde_json::Value::as_u64)
+    {
+        window
+            .emit_to("presenter", "qa-audience-rendered", revision)
+            .map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 #[tauri::command]

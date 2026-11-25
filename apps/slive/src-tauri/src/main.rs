@@ -118,6 +118,7 @@ fn main() {
             commands::snapshot,
             commands::catalog_page,
             commands::transition,
+            commands::pointer_forward,
             commands::deck_switch_request,
             commands::deck_switch_report,
             commands::read_notes,

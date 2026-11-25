@@ -14,6 +14,9 @@ pub mod local_notes;
 pub mod slideshow_state;
 
 #[cfg(any(feature = "desktop", test))]
+pub mod input_forward;
+
+#[cfg(any(feature = "desktop", test))]
 pub fn note_error_code(
     message: &str,
     fallback: slive_core::UiErrorCode,

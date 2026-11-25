@@ -5,6 +5,8 @@ import { mountPresenterView, renderPresenter, renderTime } from './presenter-vie
 import { acceptsSwitch, initialDeckSwitch, nextPreview } from './deck-switch';
 import { initialSlideshow, slideshowActions } from './slideshow';
 import { initialWindowState, resizeEdge } from './window-state';
+import { ForwardReceiver, ForwardSender, samePointerScope } from './input-forward';
+import { hideForwardCursor, mountForwardCursor, showForwardCursor } from './forward-cursor';
 import { LeaveGuard } from './leave-guard';
 import { NoteDrafts } from './note-drafts';
 import type { DeckSwitch, NextPreview, SlideshowState, UiError, UiErrorCode } from './contract';
@@ -45,6 +47,8 @@ async function mountApp(): Promise<void> {
   const presenter = role === 'presenter';
   document.body.classList.add(role);
   let homeOpen = presenter;
+  let forwardOn = true;
+  let forwardDocument: string | undefined;
 
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -79,8 +83,47 @@ async function mountApp(): Promise<void> {
   const title = (id: string) => library?.title(id) ?? id;
   const isReady = () => !!state && !!notes && !!leave;
 
+  const forwardSender = presenter
+    ? new ForwardSender((input) => invoke('pointer_forward', { input }))
+    : undefined;
+  const viewer = el('viewer')!;
+  const forwardReceiver = presenter
+    ? undefined
+    : new ForwardReceiver({
+        replay: (sample) => frames.replayPointer(sample),
+        show: showForwardCursor,
+        hide: hideForwardCursor,
+        viewport: () => ({ width: viewer.clientWidth, height: viewer.clientHeight }),
+      });
+
+  function canToggleForwarding(): boolean {
+    return opened && !homeOpen && switchState.kind !== 'pending' && frames.pointerSupported();
+  }
+
+  function shouldCapture(): boolean {
+    return forwardOn && slideshow.actual.visible === true && canToggleForwarding();
+  }
+
+  function resetForward(audienceScope = state): void {
+    if (forwardSender) {
+      frames.setPointerCapture(false);
+      forwardSender.reset(opened && slideshow.actual.visible === true ? state : undefined);
+    } else if (audienceScope) {
+      forwardReceiver?.reset(audienceScope);
+    }
+  }
+
+  function toggleForwarding(): void {
+    if (!canToggleForwarding()) return;
+    forwardOn = !forwardOn;
+    if (!forwardOn) resetForward();
+    draw();
+  }
+
   function draw(): void {
     if (!presenter || !isReady()) return;
+    frames.setPointerCapture(shouldCapture());
+    const supported = frames.pointerSupported();
     const currentSwitch = switchState;
     const pending = currentSwitch.kind === 'pending';
     const totals = deckFor(state.deckId)?.clickTotals ?? [];
@@ -113,11 +156,9 @@ async function mountApp(): Promise<void> {
         next: opened && !pending && (state.page < totals.length || state.clickIndex < clickTotal),
         timer: opened && !pending,
         editNote: note.kind === 'read' && !pending,
-        // TODO(input-forward logic lane): opened && !pending && supported
-        forwarding: true,
+        forwarding: canToggleForwarding(),
       },
-      // TODO(input-forward logic lane): real state
-      forwarding: { on: true, supported: true },
+      forwarding: { on: forwardOn, supported },
       note,
       drafts: notes!.summaries(state.deckId, state.page),
       leave: leave!.state,
@@ -181,6 +222,7 @@ async function mountApp(): Promise<void> {
   }
 
   function showHome(open: boolean): void {
+    if (open && !homeOpen) resetForward();
     homeOpen = open;
     if (!open) syncPreview();
     draw();
@@ -193,7 +235,10 @@ async function mountApp(): Promise<void> {
     const pending = switchState.kind === 'pending' ? switchState : null;
     const committed = pending !== null && matchesCandidate(next, pending);
     const changedPosition = !state || next.deckId !== state.deckId || next.page !== state.page;
+    const previous = state;
     state = next;
+    if (previous && (!samePointerScope(previous, next) || previous.blackout !== next.blackout))
+      resetForward(previous);
     if (committed) {
       opened = true;
       alert = null;
@@ -226,6 +271,7 @@ async function mountApp(): Promise<void> {
     }
     if (!acceptsSwitch(switchState, next)) return;
     switchState = next;
+    if (next.kind === 'pending') resetForward();
     frames.discardPreparation();
     if (
       presenter &&
@@ -299,7 +345,10 @@ async function mountApp(): Promise<void> {
   function setSlideshow(next: SlideshowState): void {
     if (next.revision < slideshow.revision) return;
     const changed = next.revision !== slideshow.revision;
+    const wasVisible = slideshow.actual.visible === true;
     slideshow = next;
+    if (state && wasVisible && next.actual.visible !== true) resetForward();
+    if (!presenter) return;
     if (leave?.state)
       leave.state.slideshowContinues =
         leave.state.intent === 'library' && next.actual.visible === true;
@@ -368,6 +417,7 @@ async function mountApp(): Promise<void> {
   const eventSession: NativeSession[] = [];
   const eventSwitch: DeckSwitch[] = [];
   const subscriptions = [
+    listen('slideshow-state', ({ payload }) => setSlideshow(payload)),
     listen('session', ({ payload }) => {
       if (initialized) applySession(payload);
       else eventSession.push(payload);
@@ -379,7 +429,6 @@ async function mountApp(): Promise<void> {
   ];
   if (presenter) {
     subscriptions.push(
-      listen('slideshow-state', ({ payload }) => setSlideshow(payload)),
       listen('presenter-window-state', ({ payload }) => {
         windowEventCount++;
         windowState = payload;
@@ -391,6 +440,19 @@ async function mountApp(): Promise<void> {
       }),
     );
     mountPresenterView();
+  } else {
+    mountForwardCursor();
+    subscriptions.push(
+      listen('pointer-forward', ({ payload }) => {
+        if (
+          initialized &&
+          slideshow.actual.visible === true &&
+          switchState.kind !== 'pending' &&
+          frames.pointerSupported()
+        )
+          forwardReceiver?.receive(payload, state);
+      }),
+    );
   }
   const appearance = await mountAppearance();
   await Promise.all(subscriptions);
@@ -406,7 +468,13 @@ async function mountApp(): Promise<void> {
     onInput: (kind) => {
       if (!homeOpen && !shortcutsBlocked()) void action(kind);
     },
+    onPointer: (sample) => {
+      if (forwardSender && shouldCapture()) forwardSender.sample(sample, state);
+    },
     onRendered: (report, origin) => {
+      if (forwardDocument && forwardDocument !== report.documentToken) resetForward();
+      forwardDocument = report.documentToken;
+      draw();
       rendered.set(report.url, report);
       void invoke('viewer_ready', { report: { ...report, origin } }).catch(console.error);
     },
@@ -491,6 +559,8 @@ async function mountApp(): Promise<void> {
     getDrafts: () => notes?.snapshot() ?? {},
     rendered,
     getOrigin: () => viewerOrigin,
+    toggleForwarding,
+    forwarding: shouldCapture,
     frames,
   };
 
@@ -552,9 +622,33 @@ async function mountApp(): Promise<void> {
   );
 
   if (!presenter) return;
+  window.addEventListener('blur', () => {
+    // Focusing the deck iframe can also blur the top-level window.
+    setTimeout(() => {
+      if (!document.hasFocus() && shouldCapture()) {
+        resetForward();
+        draw();
+      }
+    }, 0);
+  });
+  document.addEventListener(
+    'pointerup',
+    (event) => {
+      if (event.pointerType === 'mouse') forwardSender?.cancelDrag();
+    },
+    true,
+  );
+  document.addEventListener(
+    'pointermove',
+    (event) => {
+      if (event.pointerType === 'mouse' && event.buttons === 0) forwardSender?.cancelDrag();
+    },
+    true,
+  );
   const handlers: Record<string, () => void | Promise<unknown>> = {
     previous: () => action('previous'),
     next: () => action('next'),
+    toggleForwarding,
     toggleBlackout: () => action('toggleBlackout'),
     toggleTimer: () => action('toggleTimer'),
     resetTimer: () => action('resetTimer'),

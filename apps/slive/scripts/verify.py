@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -64,6 +65,71 @@ def startup_record(prefix):
                  for line in args.log.read_text(errors='replace').splitlines()
                  if line.startswith(prefix)), None)
 
+def forwarding_record():
+    phases = {}
+    phase = None
+    errors = []
+    for line in args.log.read_text(errors='replace').splitlines():
+        if not line.startswith('VIEWER_READY '):
+            continue
+        _, role, payload = line.split(' ', 2)
+        report = json.loads(payload)
+        marker = report.get('qa', {}).get('forwardPhase')
+        if role == 'presenter' and marker:
+            phase = phases.setdefault(marker, {'presenter': [], 'audience': []})
+        message = report.get('diagnostic', {}).get('message', '')
+        if message.startswith('FWD_PROBE '):
+            event = json.loads(message.removeprefix('FWD_PROBE '))
+            if event['type'] == 'error':
+                errors.append({'role': role, 'event': event})
+            if phase is not None:
+                phase[role].append(event)
+
+    def events(name, role, kind=None):
+        records = phases.get(name, {}).get(role, [])
+        return [event for event in records if kind is None or event['type'] == kind]
+
+    def last(name, role, kind):
+        return next(iter(reversed(events(name, role, kind))), {})
+
+    roles = ('presenter', 'audience')
+    down, up = ([last('drag', role, kind).get('position') for role in roles]
+                for kind in ('pointerdown', 'pointerup'))
+    drift = math.dist(*up) / max(math.hypot(*up[0]), 1e-9) if all(up) else None
+    distances = [last('wheel', role, 'wheel').get('distance') for role in roles]
+    click_counts = [[record['count'] for record in events('click', role, 'button')]
+                    for role in roles]
+    checks = {
+        'hidden_input_remains_local': bool(events('hidden', 'presenter', 'pointermove'))
+                                      and not events('hidden', 'audience'),
+        'drag_changes_both_cameras': all(a and b and math.dist(a, b) > 0.01
+                                        for a, b in zip(down, up)),
+        'delta_drift_at_most_two_percent': drift is not None and drift <= 0.02,
+        'wheel_distances_match': all(value is not None for value in distances)
+                                 and math.isclose(*distances, rel_tol=1e-6)
+                                 and all(value < math.hypot(*pos)
+                                         for value, pos in zip(distances, up) if pos),
+        'off_only_moves_presenter': bool(events('off', 'presenter', 'wheel'))
+                                    and not events('off', 'audience'),
+        'on_resumes_forwarding': all(events('on', role, 'wheel') for role in roles),
+        'blackout_drag_changes_audience_camera':
+            bool(a := last('blackout', 'audience', 'pointerdown').get('position'))
+            and bool(b := last('blackout', 'audience', 'pointerup').get('position'))
+            and math.dist(a, b) > 0.01,
+        'page_change_cancels_audience_drag': bool(events('page-reset', 'audience', 'pointercancel')),
+        'button_clicked_once_per_role': click_counts == [[1], [1]],
+        'no_probe_errors': not errors,
+    }
+    return {
+        'checks': checks,
+        'relativeCameraDifference': drift,
+        'cameraBeforeDrag': down,
+        'cameraAfterDrag': up,
+        'wheelDistances': distances,
+        'clickCounts': click_counts,
+        'probeErrors': errors,
+    }
+
 
 startup = startup_record('STARTUP_WINDOWS ')
 decorations = startup_record('WINDOW_DECORATIONS ')
@@ -83,10 +149,14 @@ result = {
     },
     'log': args.log.name,
 }
+if any(deck['id'] == 'probe' for deck in config.get('decks', [])):
+    result['forwarding'] = forwarding_record()
 if (args.config.parent / 'notes-before.md').exists() and (args.config.parent / 'notes-after.md').exists():
     with (root / 'artifacts/notes-save.diff').open('w') as diff:
         subprocess.run(['git', 'diff', '--no-index', str(args.config.parent / 'notes-before.md'), str(args.config.parent / 'notes-after.md')], stdout=diff, check=False)
 args.log.with_suffix('.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
 print(json.dumps(result, ensure_ascii=False, indent=2))
 passed = startup_ok and decorations_ok and qa is not None and qa.get('complete') is True and all(item['pass'] for item in qa.get('assertions', [])) and unchanged
+if 'forwarding' in result:
+    passed = passed and all(result['forwarding']['checks'].values())
 raise SystemExit(0 if passed else 1)

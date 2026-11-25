@@ -22,6 +22,7 @@ export {
   isNativeClickElement,
   isNativeFrameState,
   isNativeNavigationAction,
+  isNativePointerSample,
   isNativeRenderedReport,
 } from './guards.js';
 export type {
@@ -31,6 +32,9 @@ export type {
   NativeClickElement,
   NativeFrameState,
   NativeNavigationAction,
+  NativePointerKind,
+  NativePointerReplay,
+  NativePointerSample,
   NativeRenderedReport,
 } from './wire.js';
 export * from './jobs.js';

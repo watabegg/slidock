@@ -9,6 +9,8 @@ import type {
   NativeDeck as ContractNativeDeck,
   NativeFrameState as ContractNativeFrameState,
   NativeNavigationAction as ContractNativeNavigationAction,
+  NativePointerSample as ContractNativePointerSample,
+  NativePointerReplay as ContractNativePointerReplay,
   NativeRenderedReport as ContractNativeRenderedReport,
 } from '@slidock/protocol/contracts';
 
@@ -23,6 +25,15 @@ declare global {
   type NativeBridgeDiagnostic = ContractNativeBridgeDiagnostic;
   type NativeClickElement = ContractNativeClickElement;
   type NativeRenderedReport = ContractNativeRenderedReport;
+
+  type NativePointerSample = ContractNativePointerSample;
+  type NativePointerReplay = ContractNativePointerReplay;
+
+  interface NativePointerForward extends NativePointerSample {
+    deckId: string;
+    epoch: number;
+    seq: number;
+  }
 
   type NativeActionKind = NativeNavigationAction | 'toggleTimer' | 'resetTimer' | 'selectDeck';
 
@@ -88,6 +99,7 @@ declare global {
     catalog_page: { args: { cursor: string | null }; result: string };
     snapshot: { args: undefined; result: NativeSnapshot };
     transition: { args: { input: NativeTransitionInput }; result: NativeSession };
+    pointer_forward: { args: { input: NativePointerForward }; result: boolean };
     read_notes: { args: { deckId: string; page: number }; result: NativeNoteView };
     save_notes: {
       args: { deckId: string; page: number; expectedRevision: string; text: string };
@@ -98,7 +110,7 @@ declare global {
     qa_control_url: { args: undefined; result: string };
     viewer_ready: { args: { report: Record<string, unknown> }; result: void };
     capture: {
-      args: { label: 'audience' | 'presenter'; name: string };
+      args: { label: 'audience' | 'presenter'; name: string; focus?: boolean };
       result: string | void;
     };
     displays: { args: undefined; result: NativeDisplay[] };
@@ -137,6 +149,8 @@ declare global {
     appearance: NativeTheme;
     'deck-switch': DeckSwitch;
     'slideshow-state': SlideshowState;
+    'pointer-forward': NativePointerForward;
+    'qa-audience-rendered': number;
     'presenter-window-state': PresenterWindowState;
     'presenter-close-requested': null;
   }
@@ -157,6 +171,7 @@ declare global {
   interface NativeFrameCallbacks {
     onRendered?: (report: NativeRenderedReport, origin: string) => void;
     onEscape?: () => void;
+    onPointer?: (sample: NativePointerSample) => void;
     onInput?: (action: NativeNavigationAction) => void;
     onDiagnostic?: (diagnostic: NativeBridgeDiagnostic, origin: string) => void;
     onError?: (message: string) => void;
@@ -167,6 +182,9 @@ declare global {
     update(state: NativeSession): void;
     prepare(state: NativeSession): Promise<'ready' | 'failed' | 'cancelled'>;
     discardPreparation(): void;
+    setPointerCapture(enabled: boolean): void;
+    replayPointer(event: NativePointerReplay): void;
+    pointerSupported(): boolean;
     message(event: MessageEvent<unknown>): boolean;
   }
 
@@ -179,6 +197,8 @@ declare global {
     getDrafts(): Record<string, NativeDraft>;
     rendered: Map<string, NativeRenderedReport>;
     getOrigin(): string;
+    toggleForwarding(): void;
+    forwarding(): boolean;
     frames: NativeFrameControllerInstance;
   }
 

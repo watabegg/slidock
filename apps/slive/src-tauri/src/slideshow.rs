@@ -114,8 +114,10 @@ fn audience(app: &tauri::AppHandle) -> Result<WebviewWindow, UiError> {
 fn emit(app: &tauri::AppHandle, slideshow: &mut Slideshow, previous: &SlideshowState) {
     if slideshow.state != *previous {
         slideshow.state.revision += 1;
-        if let Err(error) = app.emit_to("presenter", "slideshow-state", &slideshow.state) {
-            eprintln!("slideshow-state event: {error}");
+        for label in ["presenter", "audience"] {
+            if let Err(error) = app.emit_to(label, "slideshow-state", &slideshow.state) {
+                eprintln!("slideshow-state event for {label}: {error}");
+            }
         }
     }
 }
