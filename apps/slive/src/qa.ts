@@ -1,3 +1,5 @@
+import { postQaCommand } from './qa-command';
+
 type NativeQaElementMap = {
   notes: HTMLTextAreaElement;
   'note-status': HTMLSpanElement;
@@ -39,11 +41,20 @@ type NativeQaElementMap = {
     assertions.push({ name, pass: !!condition });
     if (!condition) throw new Error(name);
   };
+  let qaCommands = 0;
   const report = (data: Record<string, unknown>): Promise<void> =>
-    window.__nativePoc!.invoke('viewer_ready', { report: { qa: data } });
+    window.__nativePoc!.invoke('viewer_ready', { report: { qa: { ...data, qaCommands } } });
   try {
     await until(() => window.__nativePoc);
     const poc = window.__nativePoc!;
+    // The native host injects this script only with NATIVE_POC_QA enabled.
+    const qaCommand = (command: Record<string, unknown>, id: 'deck' | 'next-preview' = 'deck') => {
+      const token = poc.getFrameDocumentToken(id);
+      if (!token) throw new Error('QA target has no bridge document token');
+      const origin = poc.getOrigin();
+      postQaCommand(element(id), token, origin.startsWith('http') ? origin : '*', command);
+      qaCommands++;
+    };
     const snapshot = await poc.invoke('snapshot');
     check('presenter starts at library', document.body.classList.contains('library-open'));
     await until(() => document.querySelector('.deck-card'));
@@ -214,8 +225,7 @@ type NativeQaElementMap = {
           ...fields,
         };
       };
-      const pointer = (event: NativePointerSample) =>
-        element('deck').contentWindow!.postMessage({ nativeTestPointer: [event] }, '*');
+      const pointer = (event: NativePointerSample) => qaCommand({ nativeTestPointer: [event] });
       const wheel = () => pointer(sample('wheel', { dy: -120, deltaMode: 0 }));
       const drag = async () => {
         pointer(sample('down'));
@@ -265,6 +275,13 @@ type NativeQaElementMap = {
         (await poc.invoke('settings_get')).resyncOnResume === resyncEnabled,
       );
       if (resyncEnabled) {
+        let completedRequest = 0;
+        const unlistenResync = await window.__TAURI__.event.listen(
+          'pointer-resync-result',
+          ({ payload }) => {
+            if (payload.result === 'completed') completedRequest = payload.requestId;
+          },
+        );
         await poc.invoke('slideshow_apply', { displayIndex: null, fullscreen: false });
         await until(() => poc.forwarding());
         await audienceRendered();
@@ -277,10 +294,21 @@ type NativeQaElementMap = {
           wheel();
         });
         await phase('resync-camera', () => resume(true));
-        await phase('resync-other-page', () => changePage('next'));
+        await phase('resync-other-page', async () => {
+          await changePage('next');
+          await until(() => completedRequest > 0);
+        });
         await phase('resync-other-page-live', click);
         await phase('resync-off-button', missedClicks);
         await phase('resync-button', () => resume(true, true));
+        await phase('resync-dirty-resume', async () => {
+          const previous = completedRequest;
+          poc.toggleForwarding();
+          await resume(true);
+          await changePage('previous');
+          await until(() => completedRequest > previous);
+          await changePage('next');
+        });
         await phase('resync-no-input', async () => {
           poc.toggleForwarding();
           await resume(false);
@@ -293,6 +321,7 @@ type NativeQaElementMap = {
         await poc.action('toggleBlackout');
         await audienceRendered();
         await poc.invoke('capture', { label: 'audience', name: 'resync-resumed', focus: false });
+        unlistenResync();
       } else {
         await phase('hidden', async () => {
           check('capture stays disabled with slideshow hidden', !poc.forwarding());
@@ -545,10 +574,7 @@ type NativeQaElementMap = {
         await until(() => poc.getState().deckId === deck.id && poc.getState().page === 1);
         const before = await rendered();
         const revision = poc.getState().sessionRevision;
-        element('deck').contentWindow!.postMessage(
-          { nativeTestKey: 'Enter', nativeTestKeyUp: 'Enter' },
-          snapshot.viewerOrigin,
-        );
+        qaCommand({ nativeTestKey: 'Enter', nativeTestKeyUp: 'Enter' });
         await until(() => poc.getState().sessionRevision === revision + 1);
         const after = await rendered();
         await sleep(200);
@@ -608,10 +634,7 @@ type NativeQaElementMap = {
         const before = await rendered();
         const revision = poc.getState().sessionRevision;
         const loads = poc.frames.stats.documentLoads;
-        element('deck').contentWindow!.postMessage(
-          { nativeTestKey: 'Enter', nativeTestKeyUp: 'Enter' },
-          '*',
-        );
+        qaCommand({ nativeTestKey: 'Enter', nativeTestKeyUp: 'Enter' });
         await until(() => poc.getState().page === 2);
         const after = await rendered();
         await sleep(250);
@@ -665,7 +688,7 @@ type NativeQaElementMap = {
       'wrapper Enter one transition',
       poc.getState().sessionRevision === start + 1 && poc.getState().clickIndex === 0,
     );
-    element('deck').contentWindow!.postMessage({ nativeTestKey: 'Enter' }, '*');
+    qaCommand({ nativeTestKey: 'Enter' });
     await until(() => poc.getState().clickIndex === 1);
     await sleep(1400);
     check(
@@ -673,14 +696,14 @@ type NativeQaElementMap = {
       poc.getState().sessionRevision === start + 2,
     );
     const blocked = poc.getState().sessionRevision;
-    element('deck').contentWindow!.postMessage({ nativeTestKey: 'Enter', repeat: true }, '*');
-    element('deck').contentWindow!.postMessage({ nativeTestNavClick: true }, '*');
+    qaCommand({ nativeTestKey: 'Enter', repeat: true });
+    qaCommand({ nativeTestNavClick: true });
     await sleep(400);
     check(
       'frame repeats and stock controls cannot bypass Rust',
       poc.getState().sessionRevision === blocked,
     );
-    element('deck').contentWindow!.postMessage({ nativeTestSlideClick: true }, '*');
+    qaCommand({ nativeTestSlideClick: true });
     await sleep(300);
     check('slide click does not advance', poc.getState().sessionRevision === blocked);
     const clickOne = await rendered();
@@ -794,7 +817,8 @@ type NativeQaElementMap = {
     editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     check('restoring the original clears the draft', Object.keys(poc.getDrafts()).length === 0);
     const beforePreview = poc.getState().sessionRevision;
-    element('next-preview').contentWindow!.postMessage({ nativeTestKey: 'Enter' }, '*');
+    await until(() => poc.getFrameDocumentToken('next-preview'));
+    qaCommand({ nativeTestKey: 'Enter' }, 'next-preview');
     await sleep(300);
     check('next preview is read only', poc.getState().sessionRevision === beforePreview);
     await poc.action('toggleTimer');

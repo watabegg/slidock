@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { chromium } from 'playwright-chromium';
 import { buildNativeUi } from './build-ui.mjs';
+import { postQaCommand } from '../src/qa-command.ts';
+
 // Chromium DOM experiment; the actual WebKit run remains a separate verify.py run.
 import { createServer } from 'node:http';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+const qaEnabled = process.env.NATIVE_POC_QA !== undefined;
 buildNativeUi();
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const stageRoot = path.join(repoRoot, 'apps/slive');
@@ -189,6 +192,13 @@ async function mockInvoke(role, command, args) {
       };
     case 'viewer_ready':
       return;
+    case 'viewer_status':
+      return emit('frame-status', { ...args.attempt, phase: args.phase, role }, [presenter]);
+    case 'viewer_retry':
+      return emit('frame-retry', args.attempt, [args.role === 'audience' ? page : presenter]);
+    case 'viewer_reload':
+      await emit('frame-reload', args, [page]);
+      return true;
     case 'deck_switch_request': {
       if (role !== 'presenter') throw new Error('presenter command');
       const deck = decks.find(({ id }) => id === args.deckId);
@@ -279,6 +289,10 @@ for (const [view, role] of [
     mockInvoke(role, command, args),
   );
 }
+if (qaEnabled)
+  await context.addInitScript({
+    content: `if (window === top) window.__postQaCommand = ${postQaCommand};`,
+  });
 await context.addInitScript(() => {
   if (window !== window.top) return;
   const listeners = new Map();
@@ -564,11 +578,14 @@ results.runs[mode] = { sameDeck, switching };
     await page.evaluate((oldDeck) => window.__nativePoc.frames.active.deckId === oldDeck, oldDeck),
   );
   const blockedRevision = await page.evaluate(() => window.__nativePoc.getState().sessionRevision);
-  await page.evaluate(() => {
-    const p = window.__nativePoc,
-      s = p.frames.active;
-    s.frame.contentWindow.postMessage({ nativeTestKey: 'Enter' }, '*');
-  });
+  if (qaEnabled) {
+    await page.evaluate(() => {
+      const { frame, token } = window.__nativePoc.frames.active;
+      window.__postQaCommand(frame, token, location.origin, { nativeTestKey: 'Enter' });
+    });
+  } else {
+    await page.frameLocator('#deck').locator('body').press('Enter');
+  }
   await page.waitForTimeout(80);
   check(
     'old-deck keyboard cannot mutate pending deck',
@@ -616,7 +633,11 @@ results.runs[mode] = { sameDeck, switching };
   const rev = await page.evaluate(() => window.__nativePoc.getState().sessionRevision);
   await page.evaluate(() => {
     const p = window.__nativePoc;
-    p.frames.standby.frame.contentWindow.postMessage({ nativeTestKey: 'Enter' }, '*');
+    const standby = p.frames.standby;
+    if (window.__postQaCommand && standby.token)
+      window.__postQaCommand(standby.frame, standby.token, location.origin, {
+        nativeTestKey: 'Enter',
+      });
     p.frames.active.frame.contentWindow.eval(
       "parent.postMessage({nativeInput:'next',documentToken:'stale-token'},'*')",
     );

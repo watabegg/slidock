@@ -35,11 +35,11 @@ declare global {
     seq: number;
   }
 
-  type NativePointerResync = (NativePointerResyncChunk | { cancelResync: true }) & {
-    deckId: string;
-    epoch: number;
-    seq: number;
-  };
+  type NativePointerResync = (NativePointerResyncChunk | { cancelResync: true }) &
+    NativeResyncRequest & {
+      epoch: number;
+      seq: number;
+    };
 
   interface NativePointerResyncChunk {
     index: number;
@@ -47,11 +47,14 @@ declare global {
     samples: NativePointerSample[];
   }
 
-  interface NativePointerResyncOutcome {
+  interface NativeResyncRequest {
     requestId: number;
     documentToken: string;
     deckId: string;
     revision: string;
+  }
+
+  interface NativePointerResyncOutcome extends NativeResyncRequest {
     result: 'promoted' | 'completed' | 'failed' | 'cancelled' | 'unsupported';
   }
 
@@ -151,6 +154,7 @@ declare global {
       result: void;
     };
     viewer_retry: { args: { role: NativeFrameRole; attempt: NativeFrameAttempt }; result: void };
+    viewer_reload: { args: { deckId: string; revision: string }; result: boolean };
     capture: {
       args: { label: 'audience' | 'presenter'; name: string; focus?: boolean };
       result: string | void;
@@ -195,6 +199,7 @@ declare global {
     'pointer-resync-result': NativePointerResyncOutcome;
     'frame-status': NativeFrameStatus;
     'frame-retry': NativeFrameAttempt;
+    'frame-reload': Pick<NativeSession, 'deckId' | 'revision'>;
     'qa-audience-rendered': Pick<NativeRenderedReport, 'sessionRevision' | 'documentToken'>;
     'presenter-window-state': PresenterWindowState;
     'presenter-close-requested': null;
@@ -234,10 +239,11 @@ declare global {
     discardPreparation(): void;
     setPointerCapture(enabled: boolean): void;
     replayPointer(event: NativePointerReplay): void;
+    documentToken(): string | null;
     pointerSupported(): boolean;
-    resyncSupported(): boolean;
-    resync(samples: NativePointerSample[]): void;
-    discardResync(): void;
+    resyncSupported(): boolean | undefined;
+    resync(request: NativeResyncRequest, samples: NativePointerSample[]): void;
+    discardResync(request?: NativeResyncRequest): void;
     message(event: MessageEvent<unknown>): boolean;
   }
 
@@ -250,6 +256,7 @@ declare global {
     getDrafts(): Record<string, NativeDraft>;
     rendered: Map<string, NativeRenderedReport>;
     getOrigin(): string;
+    getFrameDocumentToken(id: 'deck' | 'next-preview'): string | null;
     toggleForwarding(): void;
     forwarding(): boolean;
     resyncEnabled(): boolean;

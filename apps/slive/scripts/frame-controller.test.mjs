@@ -354,6 +354,7 @@ const pointerSample = {
 function pointerReady(frame, session, token, version = 1) {
   const event = readyEvent(frame, session, token);
   event.data.nativeBridgeReady.pointerProtocol = version;
+  if (version === 3) event.data.nativeBridgeReady.trustedInput = true;
   return event;
 }
 
@@ -450,21 +451,30 @@ test('invalid pointer capabilities leave the main frame playable with forwarding
   );
 });
 
+const request = (session, requestId = 1) => ({
+  requestId,
+  deckId: session.deckId,
+  revision: session.revision,
+  documentToken: 'presenter-doc',
+});
+
 function resyncFixture() {
   const fixture = createController();
   const { controller, frame } = fixture;
   const initial = state();
   const errors = [];
   const rendered = [];
+  const outcomes = [];
+  controller.callbacks.onResyncOutcome = ({ result }) => outcomes.push(result);
   controller.callbacks.onError = (error) => errors.push(error);
   controller.callbacks.onRendered = (report) => rendered.push(report);
   controller.update(initial);
-  const ready = pointerReady(frame, initial, 'old', 2);
+  const ready = pointerReady(frame, initial, 'old', 3);
   frame.dispatch('load');
   controller.message(ready);
   controller.message(renderedMessage(ready, initial));
   rendered.length = 0;
-  return { ...fixture, initial, errors, rendered };
+  return { ...fixture, initial, errors, rendered, outcomes };
 }
 
 function renderedMessage(ready, current) {
@@ -490,15 +500,15 @@ function acknowledge(controller, ready, id, documentToken = 'fresh') {
 }
 
 test('standby replay waits for its own acknowledgement and keeps page history ahead of live input', () => {
-  const { controller, frame, initial, rendered } = resyncFixture();
+  const { controller, frame, initial, rendered, outcomes } = resyncFixture();
   const historical = { ...pointerSample, kind: 'click' };
   const other = { ...historical, page: 2 };
   const live = { ...historical, u: 0.6 };
   assert.equal(controller.pointerSupported(), true);
   assert.equal(controller.resyncSupported(), true);
-  controller.resync([historical, other]);
+  controller.resync(request(initial), [historical, other]);
   const spare = controller.standby.frame;
-  const ready = pointerReady(spare, initial, 'fresh', 2);
+  const ready = pointerReady(spare, initial, 'fresh', 3);
   spare.dispatch('load');
   controller.message(ready);
   controller.replayPointer(live);
@@ -512,17 +522,30 @@ test('standby replay waits for its own acknowledgement and keeps page history ah
   assert.equal(controller.active.frame, frame);
   controller.replayPointer({ ...live, u: 0.7 });
   acknowledge(controller, ready, first.id);
+  assert.equal(frame.id, 'deck');
+  const tail = batch(spare);
+  assert.deepEqual(Array.from(tail.samples), [{ ...live, u: 0.7 }]);
+  acknowledge(controller, ready, first.id);
+  assert.equal(frame.id, 'deck');
+  acknowledge(controller, ready, tail.id);
   assert.equal(spare.id, 'deck');
   assert.equal(rendered[0].documentToken, 'fresh');
-  assert.deepEqual(Array.from(batch(spare).samples), [{ ...live, u: 0.7 }]);
+  assert.deepEqual(outcomes, ['promoted']);
 
   const next = state({ page: 2, sessionRevision: 2 });
   controller.update(next);
   controller.replayPointer({ ...live, page: 2 });
   controller.message(renderedMessage(ready, next));
   assert.deepEqual(Array.from(batch(spare).samples), [other, { ...live, page: 2 }]);
+  const deferred = batch(spare);
   controller.replayPointer(other);
-  assert.equal(spare.messages.at(-1)[0].nativePointerReplay, other);
+  assert.equal(batch(spare), deferred);
+  acknowledge(controller, ready, deferred.id);
+  const deferredTail = batch(spare);
+  assert.deepEqual(Array.from(deferredTail.samples), [other]);
+  assert.deepEqual(outcomes, ['promoted']);
+  acknowledge(controller, ready, deferredTail.id);
+  assert.deepEqual(outcomes, ['promoted', 'completed']);
   assert.equal(controller.stats.swaps, 1);
 });
 
@@ -530,8 +553,8 @@ for (const reason of ['turning forwarding OFF', 'turning resync OFF', 'leaving b
   test(`standby document promotion after ${reason} during replay`, async () => {
     const { controller, frame, initial, rendered, timers } = resyncFixture();
     const receiver = new ForwardReceiver({
-      resync: (samples) => controller.resync(samples),
-      cancelResync: () => controller.discardResync(),
+      resync: (scope, samples) => controller.resync(scope, samples),
+      cancelResync: (scope) => controller.discardResync(scope),
       replay: (event) => controller.replayPointer(event),
       show() {},
       hide() {},
@@ -542,17 +565,17 @@ for (const reason of ['turning forwarding OFF', 'turning resync OFF', 'leaving b
       return true;
     };
     const sender = new ForwardSender(deliver, deliver);
-    assert.equal(await sender.resync([pointerSample], initial), 'sent');
+    assert.equal(await sender.resync(request(initial), [pointerSample], initial), 'sent');
     const spare = controller.standby.frame;
-    const ready = pointerReady(spare, initial, 'fresh', 2);
+    const ready = pointerReady(spare, initial, 'fresh', 3);
     spare.dispatch('load');
     controller.message(ready);
     controller.message(renderedMessage(ready, initial));
     const { id } = batch(spare);
     assert.equal(controller.active.frame, frame);
 
+    if (reason !== 'leaving both ON') sender.cancelResync(request(initial));
     if (reason === 'turning forwarding OFF') sender.reset(initial);
-    if (reason === 'turning resync OFF') sender.cancelResync(initial.deckId);
     await new Promise(setImmediate);
     acknowledge(controller, ready, id);
     assert.equal(timers.size, 0);
@@ -568,12 +591,11 @@ for (const reason of ['turning forwarding OFF', 'turning resync OFF', 'leaving b
       assert.equal(spare.src, '');
       assert.deepEqual(rendered, []);
       assert.equal(controller.stats.swaps, 0);
+      assert.equal(spare.messages.at(-1)[0].nativePointerReplayCancel, id);
       if (reason === 'turning resync OFF') {
         sender.sample(pointerSample, initial);
         assert.equal(frame.messages.at(-1)[0].nativePointerReplay.kind, 'move');
-      } else {
-        assert.equal(frame.messages.at(-1)[0].nativePointerReplay.kind, 'reset');
-      }
+      } else assert.equal(frame.messages.at(-1)[0].nativePointerReplay.kind, 'reset');
     }
   });
 }
@@ -581,9 +603,9 @@ for (const reason of ['turning forwarding OFF', 'turning resync OFF', 'leaving b
 test('an acknowledgement from a previous page cannot promote the standby frame', () => {
   const { controller, frame, initial } = resyncFixture();
   const other = { ...pointerSample, page: 2 };
-  controller.resync([pointerSample, other]);
+  controller.resync(request(initial), [pointerSample, other]);
   const spare = controller.standby.frame;
-  const ready = pointerReady(spare, initial, 'fresh', 2);
+  const ready = pointerReady(spare, initial, 'fresh', 3);
   spare.dispatch('load');
   controller.message(ready);
   controller.message(renderedMessage(ready, initial));
@@ -610,11 +632,12 @@ for (const reason of [
   'older bridge',
 ]) {
   test(`resync keeps the old frame on ${reason}`, async () => {
-    const { controller, frame, initial, timers, errors } = resyncFixture();
-    controller.resync([]);
+    const { controller, frame, initial, timers, errors, outcomes } = resyncFixture();
+    controller.resync(request(initial), []);
     const spare = controller.standby.frame;
-    const ready = pointerReady(spare, initial, 'fresh', reason === 'older bridge' ? 1 : 2);
+    const ready = pointerReady(spare, initial, 'fresh', reason === 'older bridge' ? 1 : 3);
     spare.dispatch('load');
+    controller.replayPointer(pointerSample);
     if (reason !== 'load timeout') controller.message(ready);
     if (reason === 'replay timeout') controller.message(renderedMessage(ready, initial));
     if (reason === 'load timeout' || reason === 'replay timeout') {
@@ -637,6 +660,11 @@ for (const reason of [
     assert.equal(spare.src, '');
     assert.equal(controller.active.frame, frame);
     assert.deepEqual(errors, []);
+    assert.deepEqual(outcomes, [
+      reason === 'prepare' ? 'cancelled' : reason === 'older bridge' ? 'unsupported' : 'failed',
+    ]);
+    if (reason !== 'prepare')
+      assert.equal(frame.messages.at(-1)[0].nativePointerReplay, pointerSample);
     controller.replayPointer(pointerSample);
     assert.equal(frame.messages.at(-1)[0].nativePointerReplay, pointerSample);
   });
@@ -652,7 +680,7 @@ test('a protocol 1 active bridge still forwards but never starts a resync', () =
   controller.message(renderedMessage(ready, initial));
   assert.equal(controller.pointerSupported(), true);
   assert.equal(controller.resyncSupported(), false);
-  controller.resync([pointerSample]);
+  controller.resync(request(initial), [pointerSample]);
   assert.equal(controller.standby, null);
 });
 
@@ -673,14 +701,14 @@ for (const order of ['load-first', 'ready-first']) {
     controller.callbacks.onInput = (input) => operations.push(input);
     controller.callbacks.onPointer = (pointer) => operations.push(pointer);
     controller.update(initial);
-    const old = pointerReady(frame, initial, 'old', 2);
+    const old = pointerReady(frame, initial, 'old', 3);
     frame.dispatch('load');
     controller.message(old);
     controller.message(renderedMessage(old, initial));
     assert.equal(frame.classes.has('native-frame-unconfirmed'), false);
     assert.equal(frame.attrs.get('data-frame-state'), 'ready');
     const oldGeneration = controller.active.generation;
-    const fresh = pointerReady(frame, initial, 'fresh', 2);
+    const fresh = pointerReady(frame, initial, 'fresh', 3);
     const oldMount = new URL(frame.src).searchParams.get('nativeMount');
     const count = frame.messages.length;
 
@@ -811,7 +839,7 @@ for (const hasReady of [false, true]) {
 test('a new ready without load retires the old document and keeps the attempt bounded', () => {
   const { controller, frame, initial, timers, rendered } = resyncFixture();
   const { statuses, invalidations } = observeLifecycle(controller);
-  const fresh = pointerReady(frame, initial, 'fresh', 2);
+  const fresh = pointerReady(frame, initial, 'fresh', 3);
   const count = frame.messages.length;
   controller.message(fresh);
   controller.message(renderedMessage(fresh, initial));
@@ -953,9 +981,9 @@ test('a failed normal standby holds its attempt until explicitly retried', () =>
 for (const delayed of ['navigation timeout', 'replay timeout']) {
   test(`discarded ${delayed} and replay cannot affect a replacement resync or its promotion`, () => {
     const { controller, frame, initial, timers, rendered } = resyncFixture();
-    controller.resync([pointerSample]);
+    controller.resync(request(initial), [pointerSample]);
     const spare = controller.standby.frame;
-    const ready = pointerReady(spare, initial, 'discarded', 2);
+    const ready = pointerReady(spare, initial, 'discarded', 3);
     const oldLoad = timers.get(controller.standby.timer);
     let oldReplay;
     if (delayed === 'replay timeout') {
@@ -966,13 +994,13 @@ for (const delayed of ['navigation timeout', 'replay timeout']) {
     }
     const oldTimeout = oldReplay ? [...timers.values()][0] : oldLoad;
     controller.discardResync();
-    controller.resync([pointerSample]);
+    controller.resync(request(initial, 2), [pointerSample]);
     const newLoad = timers.get(controller.standby.timer);
     oldTimeout.callback();
     if (oldReplay) acknowledge(controller, ready, oldReplay.id, 'discarded');
     assert.equal(timers.get(controller.standby.timer), newLoad);
     spare.dispatch('load');
-    const replacement = pointerReady(spare, initial, 'replacement', 2);
+    const replacement = pointerReady(spare, initial, 'replacement', 3);
     controller.message(replacement);
     controller.message(renderedMessage(replacement, initial));
     const newReplay = batch(spare);
@@ -991,3 +1019,46 @@ for (const delayed of ['navigation timeout', 'replay timeout']) {
     assert.equal(controller.pointerSupported(), true);
   });
 }
+
+test('a reload after promotion fails deferred work and a fresh request replays the full history', () => {
+  const { controller, initial, outcomes } = resyncFixture();
+  const historical = { ...pointerSample, kind: 'click' };
+  const deferred = { ...historical, page: 2 };
+  controller.resync(request(initial), [historical, deferred]);
+  const spare = controller.standby.frame;
+  spare.dispatch('load');
+  const ready = pointerReady(spare, initial, 'fresh', 3);
+  controller.message(ready);
+  controller.message(renderedMessage(ready, initial));
+  acknowledge(controller, ready, batch(spare).id);
+  assert.deepEqual(outcomes, ['promoted']);
+  spare.dispatch('load');
+  assert.deepEqual(outcomes, ['promoted', 'failed']);
+
+  const reloaded = pointerReady(spare, initial, 'reloaded', 3);
+  controller.message(reloaded);
+  controller.message(renderedMessage(reloaded, initial));
+  controller.resync(request(initial, 2), [historical, deferred]);
+  const nextSpare = controller.standby.frame;
+  nextSpare.dispatch('load');
+  const retry = pointerReady(nextSpare, initial, 'retry', 3);
+  controller.message(retry);
+  controller.message(renderedMessage(retry, initial));
+  assert.deepEqual(Array.from(batch(nextSpare).samples), [historical]);
+  acknowledge(controller, retry, batch(nextSpare).id, 'retry');
+  assert.deepEqual(outcomes, ['promoted', 'failed', 'promoted']);
+});
+
+test('the bridge must advertise both click-aware playback and trusted input', () => {
+  const { controller, frame } = createController();
+  const initial = state();
+  controller.update(initial);
+  assert.equal(controller.resyncSupported(), undefined);
+  const ready = pointerReady(frame, initial, 'legacy', 3);
+  delete ready.data.nativeBridgeReady.trustedInput;
+  frame.dispatch('load');
+  controller.message(ready);
+  controller.message(renderedMessage(ready, initial));
+  assert.equal(controller.pointerSupported(), true);
+  assert.equal(controller.resyncSupported(), false);
+});

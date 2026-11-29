@@ -76,3 +76,24 @@ test('one sample over the cap discards history and warns only once per document'
   log.document('second', true);
   assert.equal(log.overflow, false);
 });
+
+test('an acknowledgement clears only the snapshot version for the current document', () => {
+  const log = new InputLog();
+  log.document('first', true);
+  log.record(sample('click'), false);
+  const first = log.snapshotVersion();
+  log.record(sample('click'), false);
+  log.confirm(first);
+  assert.equal(log.dirty, true);
+  const second = log.snapshotVersion();
+  log.confirm(second);
+  assert.equal(log.dirty, false);
+  assert.equal(log.snapshot().length, 2);
+
+  log.document('second', true);
+  log.record(sample('click'), false);
+  log.confirm(second);
+  assert.equal(log.dirty, true);
+  log.confirm(log.snapshotVersion());
+  assert.equal(log.dirty, false);
+});

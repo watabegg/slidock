@@ -74,7 +74,8 @@ pub enum PointerResync {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PointerResyncChunk {
-    deck_id: String,
+    #[serde(flatten)]
+    request: ResyncRequest,
     epoch: u64,
     seq: u64,
     index: usize,
@@ -85,7 +86,8 @@ pub struct PointerResyncChunk {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PointerResyncCancel {
-    deck_id: String,
+    #[serde(flatten)]
+    request: ResyncRequest,
     epoch: u64,
     seq: u64,
     cancel_resync: bool,
@@ -103,20 +105,41 @@ enum PointerResyncResult {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PointerResyncOutcome {
+struct ResyncRequest {
     request_id: u64,
     document_token: String,
     deck_id: String,
     revision: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PointerResyncOutcome {
+    #[serde(flatten)]
+    request: ResyncRequest,
     result: PointerResyncResult,
+}
+
+impl ResyncRequest {
+    fn validate(&self) -> bool {
+        (1..=MAX_SAFE_INTEGER).contains(&self.request_id)
+            && (1..=256).contains(&self.document_token.len())
+            && !self.deck_id.is_empty()
+            && !self.revision.is_empty()
+    }
+
+    fn in_scope(&self, session: &Session) -> bool {
+        self.deck_id == session.deck_id && self.revision == session.revision
+    }
 }
 
 impl PointerResyncOutcome {
     pub fn validate(&self) -> bool {
-        self.request_id <= MAX_SAFE_INTEGER
-            && !self.document_token.is_empty()
-            && !self.deck_id.is_empty()
-            && !self.revision.is_empty()
+        self.request.validate()
+    }
+
+    pub fn in_scope(&self, session: &Session) -> bool {
+        self.request.in_scope(session)
     }
 }
 
@@ -173,23 +196,25 @@ impl PointerResync {
         match self {
             Self::Chunk(chunk) => chunk.validate(),
             Self::Cancel(cancel) => {
-                cancel.cancel_resync && valid_sequence(cancel.epoch, cancel.seq)
+                cancel.cancel_resync
+                    && cancel.request.validate()
+                    && valid_sequence(cancel.epoch, cancel.seq)
             }
         }
     }
 
     pub fn in_scope(&self, session: &Session) -> bool {
-        let deck_id = match self {
-            Self::Chunk(chunk) => &chunk.deck_id,
-            Self::Cancel(cancel) => &cancel.deck_id,
-        };
-        *deck_id == session.deck_id
+        match self {
+            Self::Chunk(chunk) => chunk.request.in_scope(session),
+            Self::Cancel(cancel) => cancel.request.in_scope(session),
+        }
     }
 }
 
 impl PointerResyncChunk {
     fn validate(&self) -> bool {
-        valid_sequence(self.epoch, self.seq)
+        self.request.validate()
+            && valid_sequence(self.epoch, self.seq)
             && (1..=10).contains(&self.count)
             && self.index < self.count
             && self.samples.len() <= 2_000
@@ -283,7 +308,12 @@ mod tests {
     fn validates_resync_chunks_and_nested_samples() {
         let input: PointerForward = serde_json::from_value(sample()).unwrap();
         let mut chunk = PointerResyncChunk {
-            deck_id: input.deck_id,
+            request: ResyncRequest {
+                request_id: 1,
+                document_token: "doc".into(),
+                deck_id: input.deck_id,
+                revision: "v1".into(),
+            },
             epoch: input.epoch,
             seq: input.seq,
             index: 9,
@@ -317,7 +347,10 @@ mod tests {
 
     #[test]
     fn validates_resync_cancellation() {
-        let cancel = json!({ "deckId": "probe", "epoch": 100, "seq": 1, "cancelResync": true });
+        let cancel = json!({
+            "deckId": "probe", "revision": "v1", "requestId": 1, "documentToken": "doc",
+            "epoch": 100, "seq": 1, "cancelResync": true
+        });
         let input: PointerResync = serde_json::from_value(cancel.clone()).unwrap();
         assert!(input.validate());
         assert_eq!(serde_json::to_value(input).unwrap(), cancel);
@@ -366,5 +399,54 @@ mod tests {
             deck_id: "other".to_owned(),
             ..session
         }));
+    }
+
+    #[test]
+    fn validates_outcome_and_scopes_it_to_the_deck_revision() {
+        let payload = json!({
+            "deckId": "probe", "revision": "v1", "requestId": 1, "documentToken": "doc",
+            "result": "completed"
+        });
+        let outcome: PointerResyncOutcome = serde_json::from_value(payload.clone()).unwrap();
+        let session = Session {
+            deck_id: "probe".into(),
+            revision: "v1".into(),
+            page: 2,
+            click_index: 3,
+            blackout: true,
+            session_revision: 42,
+            timer: slive_core::Timer {
+                elapsed_ms: 0,
+                started_at: None,
+            },
+        };
+        assert!(outcome.validate());
+        assert!(outcome.in_scope(&session));
+        assert!(!outcome.in_scope(&Session {
+            revision: "v2".into(),
+            ..session.clone()
+        }));
+        assert!(!outcome.in_scope(&Session {
+            deck_id: "other".into(),
+            ..session
+        }));
+        assert_eq!(serde_json::to_value(outcome).unwrap(), payload);
+
+        for (key, value) in [
+            ("requestId", json!(0)),
+            ("requestId", json!(MAX_SAFE_INTEGER + 1)),
+            ("documentToken", json!("")),
+            ("documentToken", json!("a".repeat(257))),
+        ] {
+            let mut invalid = payload.clone();
+            invalid[key] = value;
+            let outcome: PointerResyncOutcome = serde_json::from_value(invalid).unwrap();
+            assert!(!outcome.validate());
+        }
+        for (key, value) in [("result", json!("sent")), ("sessionRevision", json!(42))] {
+            let mut invalid = payload.clone();
+            invalid[key] = value;
+            assert!(serde_json::from_value::<PointerResyncOutcome>(invalid).is_err());
+        }
     }
 }

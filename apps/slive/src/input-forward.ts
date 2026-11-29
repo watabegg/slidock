@@ -25,9 +25,18 @@ export function slidePoint(width: number, height: number, ratio: number, u: numb
 const idleSample = { u: 0, v: 0, w: 1, h: 1, button: -1, buttons: 0, mods: 0 };
 
 type ResyncResult = 'sent' | 'refused' | 'interrupted';
-type ResyncChunk = NativePointerResyncChunk & Pick<Scope, 'deckId'>;
-type ResyncCancel = { cancelResync: true } & Pick<Scope, 'deckId'>;
+type ResyncChunk = NativePointerResyncChunk & NativeResyncRequest;
+type ResyncCancel = { cancelResync: true } & NativeResyncRequest;
 const chunkSize = 2_000;
+
+export function sameResyncRequest(a: NativeResyncRequest, b: NativeResyncRequest): boolean {
+  return (
+    a.requestId === b.requestId &&
+    a.documentToken === b.documentToken &&
+    a.deckId === b.deckId &&
+    a.revision === b.revision
+  );
+}
 
 export class ForwardSender {
   private epoch = Date.now();
@@ -35,7 +44,9 @@ export class ForwardSender {
   private sending = false;
   private drag: ScopedSample | undefined;
   private queue: (ScopedSample | ResyncChunk | ResyncCancel)[] = [];
-  private finishResync: ((result: ResyncResult) => void) | undefined;
+  private delivery:
+    | { request: NativeResyncRequest; finish: (result: ResyncResult) => void }
+    | undefined;
 
   private readonly send: (input: NativePointerForward) => Promise<boolean>;
   private readonly sendResync: (input: NativePointerResync) => Promise<boolean>;
@@ -61,8 +72,7 @@ export class ForwardSender {
   }
 
   reset(scope?: Scope): void {
-    this.queue.length = 0;
-    this.completeResync('interrupted');
+    this.queue = this.queue.filter((entry) => !('kind' in entry));
     this.drag = undefined;
     this.epoch++;
     this.seq = 0;
@@ -73,14 +83,19 @@ export class ForwardSender {
       );
   }
 
-  resync(samples: NativePointerSample[], scope: Scope): Promise<ResyncResult> {
+  resync(
+    request: NativeResyncRequest,
+    samples: NativePointerSample[],
+    scope: Scope,
+  ): Promise<ResyncResult> {
+    if (this.delivery) this.cancelResync(this.delivery.request);
     this.reset(scope);
     return new Promise((resolve) => {
-      this.finishResync = resolve;
+      this.delivery = { request, finish: resolve };
       const count = Math.max(1, Math.ceil(samples.length / chunkSize));
       for (let index = 0; index < count; index++) {
         this.queue.push({
-          deckId: scope.deckId,
+          ...request,
           index,
           count,
           samples: samples.slice(index * chunkSize, (index + 1) * chunkSize),
@@ -90,17 +105,25 @@ export class ForwardSender {
     });
   }
 
-  cancelResync(deckId: string): void {
-    this.queue = this.queue.filter((entry) => !('samples' in entry));
-    this.completeResync('interrupted');
-    this.queue.unshift({ deckId, cancelResync: true });
+  cancelResync(request: NativeResyncRequest): void {
+    if (this.delivery && sameResyncRequest(request, this.delivery.request)) {
+      this.dropChunks(request);
+      this.completeResync('interrupted');
+    }
+    this.queue.unshift({ ...request, cancelResync: true });
     void this.drain();
   }
 
+  private dropChunks(request: NativeResyncRequest): void {
+    this.queue = this.queue.filter(
+      (entry) => !('samples' in entry) || !sameResyncRequest(request, entry),
+    );
+  }
+
   private completeResync(result: ResyncResult): void {
-    const finish = this.finishResync;
-    this.finishResync = undefined;
-    finish?.(result);
+    const delivery = this.delivery;
+    this.delivery = undefined;
+    delivery?.finish(result);
   }
 
   cancelDrag(): void {
@@ -115,10 +138,11 @@ export class ForwardSender {
         // The command can fail during shutdown. Later releases and resets still need to drain.
         const order = { epoch: this.epoch, seq: ++this.seq };
         if ('samples' in input) {
+          const delivery = this.delivery;
           const sent = await this.sendResync({ ...input, ...order }).catch(() => false);
-          if (order.epoch !== this.epoch) continue;
+          if (delivery !== this.delivery) continue;
           if (!sent) {
-            this.queue = this.queue.filter((entry) => !('samples' in entry));
+            this.dropChunks(input);
             this.completeResync('refused');
           } else if (input.index === input.count - 1) {
             this.completeResync('sent');
@@ -137,8 +161,9 @@ export class ForwardSender {
 
 interface ReceiverDeps {
   replay: (event: NativePointerReplay) => void;
-  resync: (samples: NativePointerSample[]) => void;
-  cancelResync: () => void;
+  resync: (request: NativeResyncRequest, samples: NativePointerSample[]) => void;
+  cancelResync: (request: NativeResyncRequest) => void;
+  outcome: (outcome: NativePointerResyncOutcome) => void;
   show: (x: number, y: number) => void;
   hide: () => void;
   viewport: () => { width: number; height: number };
@@ -146,8 +171,13 @@ interface ReceiverDeps {
 
 export class ForwardReceiver {
   private epoch = -1;
-  private seq: number | undefined;
-  private assembly: { index: number; count: number; samples: NativePointerSample[] } | undefined;
+  private seq = 0;
+  private liveEpoch = -1;
+  private resetEpoch = -1;
+  private lastRequestId = 0;
+  private assembly:
+    | { request: NativeResyncRequest; index: number; count: number; samples: NativePointerSample[] }
+    | undefined;
   private readonly deps: ReceiverDeps;
 
   constructor(deps: ReceiverDeps) {
@@ -155,9 +185,13 @@ export class ForwardReceiver {
   }
 
   reset(scope: Scope): void {
-    this.seq = undefined;
+    this.resetEpoch = this.liveEpoch;
+    this.clearInteraction(scope);
+  }
+
+  invalidate(scope: Scope, result: 'cancelled' | 'failed'): void {
+    if (this.assembly) this.deps.outcome({ ...this.assembly.request, result });
     this.assembly = undefined;
-    this.deps.cancelResync();
     this.clearInteraction(scope);
   }
 
@@ -173,38 +207,31 @@ export class ForwardReceiver {
 
   receive(
     input: NativePointerForward | NativePointerResync,
-    state: Scope & { blackout: boolean },
+    state: Scope & Pick<NativeSession, 'revision' | 'blackout'>,
   ): void {
     if (
-      ('kind' in input ? !samePointerScope(input, state) : input.deckId !== state.deckId) ||
+      ('kind' in input
+        ? !samePointerScope(input, state) || input.epoch <= this.resetEpoch
+        : input.deckId !== state.deckId ||
+          input.revision !== state.revision ||
+          input.requestId < this.lastRequestId ||
+          (this.assembly?.request.requestId === input.requestId &&
+            !sameResyncRequest(this.assembly.request, input))) ||
       input.epoch < this.epoch ||
-      (input.epoch === this.epoch && (this.seq === undefined || input.seq <= this.seq))
+      (input.epoch === this.epoch && input.seq <= this.seq)
     )
       return;
-    if (input.epoch > this.epoch || 'cancelResync' in input) {
-      this.assembly = undefined;
-      this.deps.cancelResync();
-    }
-    if (input.epoch > this.epoch) this.clearInteraction(state);
     this.epoch = input.epoch;
     this.seq = input.seq;
 
-    if ('cancelResync' in input) return;
-    if ('samples' in input) {
-      if (input.index === 0) this.assembly = { index: 0, count: input.count, samples: [] };
-      const assembly = this.assembly;
-      if (!assembly || input.index !== assembly.index || input.count !== assembly.count) {
-        this.assembly = undefined;
-        return;
-      }
-      assembly.samples.push(...input.samples);
-      if (++assembly.index === assembly.count) {
-        this.assembly = undefined;
-        this.deps.resync(assembly.samples);
-      }
+    if (!('kind' in input)) {
+      this.receiveResync(input);
       return;
     }
-    this.assembly = undefined;
+    if (input.epoch > this.liveEpoch) {
+      this.liveEpoch = input.epoch;
+      this.clearInteraction(state);
+    }
     const { deckId: _deckId, epoch: _epoch, seq: _seq, ...sample } = input;
     if (sample.kind !== 'leave') this.deps.replay(sample);
     const { width, height } = this.deps.viewport();
@@ -212,5 +239,35 @@ export class ForwardReceiver {
     if (state.blackout || !point || sample.kind === 'leave' || sample.kind === 'cancel')
       this.deps.hide();
     else this.deps.show(point.x, point.y);
+  }
+
+  private receiveResync(input: NativePointerResync): void {
+    const { requestId, documentToken, deckId, revision } = input;
+    const request = { requestId, documentToken, deckId, revision };
+    if ('cancelResync' in input) {
+      if (this.assembly && sameResyncRequest(this.assembly.request, request)) {
+        this.assembly = undefined;
+        this.deps.outcome({ ...request, result: 'cancelled' });
+      } else this.deps.cancelResync(request);
+      this.lastRequestId = Math.max(this.lastRequestId, requestId);
+      return;
+    }
+    if (requestId > this.lastRequestId) {
+      if (this.assembly) this.deps.outcome({ ...this.assembly.request, result: 'cancelled' });
+      this.lastRequestId = requestId;
+      this.assembly = { request, index: 0, count: input.count, samples: [] };
+    }
+    const assembly = this.assembly;
+    if (!assembly || !sameResyncRequest(assembly.request, request)) return;
+    if (input.index !== assembly.index || input.count !== assembly.count) {
+      this.assembly = undefined;
+      this.deps.outcome({ ...request, result: 'failed' });
+      return;
+    }
+    assembly.samples.push(...input.samples);
+    if (++assembly.index === assembly.count) {
+      this.assembly = undefined;
+      this.deps.resync(request, assembly.samples);
+    }
   }
 }
