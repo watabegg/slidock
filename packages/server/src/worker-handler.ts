@@ -6,7 +6,7 @@ import {
   isDeckId,
   parsePageOptions,
 } from './catalog.js';
-import { deckDocumentCsp } from './csp.js';
+import { deckDocumentCspFromRuntimeHtml } from './csp.js';
 import { errorResponse, WorkerError } from './errors.js';
 import { isReleaseManifest, type ReleaseManifest } from './manifest.js';
 import { readNativePlayerDocument } from './native-player.js';
@@ -134,7 +134,7 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         });
-        await setDeckDocumentCsp(headers, html);
+        headers.set('content-security-policy', await deckDocumentCspFromRuntimeHtml(html));
         return new Response(request.method === 'HEAD' ? null : body, { headers });
       }
       // Deck category names may match provider-reserved directories. Serve the
@@ -144,9 +144,9 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
       entryUrl.pathname = '/index.html';
       const documentRequest =
         request.method === 'HEAD'
-          ? new Request(entryUrl, { headers: request.headers })
+          ? new Request(entryUrl, { method: 'GET', headers: request.headers })
           : new Request(entryUrl, request);
-      let response = await fetchStaticContent(documentRequest, env);
+      const response = await fetchStaticContent(documentRequest, env);
       if (
         response.ok &&
         response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() === 'text/html'
@@ -156,13 +156,13 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
         headers.delete('content-length');
         headers.delete('etag');
         const html = await response.text();
-        await setDeckDocumentCsp(headers, html);
+        headers.set('content-security-policy', await deckDocumentCspFromRuntimeHtml(html));
         const base = /<base(?:\s|>)/iu.test(html) ? '' : '<base href="/">';
         const body = html.replace(
           /(<head(?:\s[^>]*)?>)/iu,
           `$1${base}<meta name="hub-revision" content="${manifest.revision}">`,
         );
-        response = new Response(request.method === 'HEAD' ? null : body, {
+        return new Response(request.method === 'HEAD' ? null : body, {
           status: response.status,
           statusText: response.statusText,
           headers,
@@ -201,26 +201,6 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
   }
 
   return fetchStaticContent(request, env);
-}
-
-async function setDeckDocumentCsp(headers: Headers, runtimeHtml: string): Promise<void> {
-  const scripts = [
-    ...runtimeHtml.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)<\/script\s*>/giu),
-  ];
-  const hashes = await Promise.all(
-    scripts.flatMap(([, attributes, body]) => {
-      const names = [...attributes.matchAll(/([^\s=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s]+))?/gu)];
-      if (names.some(([, name]) => name.toLowerCase() === 'src')) return [];
-      const source = body.replace(/\r\n?/gu, '\n');
-      return [
-        crypto.subtle
-          .digest('SHA-256', encoder.encode(source))
-          .then((digest) => btoa(String.fromCharCode(...new Uint8Array(digest)))),
-      ];
-    }),
-  );
-  const csp = deckDocumentCsp(hashes);
-  if (csp !== null) headers.set('content-security-policy', csp);
 }
 
 function releaseTarget(key: string): { deckId: string; revision: string } | undefined {

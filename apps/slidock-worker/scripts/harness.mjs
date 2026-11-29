@@ -90,7 +90,10 @@ export async function startHarness({
       ...bindings,
     },
     r2Buckets: ['FILES'],
-    durableObjects: { VERSIONS: { className: 'DeckVersions', useSQLite: true } },
+    durableObjects: {
+      VERSIONS: { className: 'DeckVersions', useSQLite: true },
+      CATALOG: { className: 'CatalogIndex', useSQLite: true },
+    },
     serviceBindings: { STATIC: staticFetch },
     cf: false,
   });

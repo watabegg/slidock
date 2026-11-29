@@ -65,7 +65,8 @@ export default { fetch() { return new Response('v1'); } };
 const fixturePngBase64 = fixturePng().toString('base64');
 await writeFile(
   browserEntryPath,
-  `import hubWorker, { DeckVersions as OriginalDeckVersions } from ${JSON.stringify(resolve(experiment, 'src/worker.ts'))};
+  `import hubWorker, { CatalogIndex, DeckVersions as OriginalDeckVersions } from ${JSON.stringify(resolve(experiment, 'src/worker.ts'))};
+export { CatalogIndex };
 const png = Uint8Array.from(atob('${fixturePngBase64}'), (value) => value.charCodeAt(0));
 const browser = {
   async quickAction() {
@@ -95,7 +96,7 @@ export default {
 `,
 );
 
-function miniflareOptions(scriptPath) {
+function v1MiniflareOptions(scriptPath) {
   const options = convertV4MiniflareOptions({
     name: workerName,
     modules: true,
@@ -164,7 +165,7 @@ function fixturePng() {
 }
 
 try {
-  oldWorker = new Miniflare(miniflareOptions(v1Path));
+  oldWorker = new Miniflare(v1MiniflareOptions(v1Path));
   await oldWorker.ready;
   const oldCoordinator = await objectFor(oldWorker, migrationDeckId);
   const oldGeneration = await oldCoordinator.begin();
@@ -190,7 +191,7 @@ try {
   });
   const oldCurrent = await store.publications.current(migrationDeckId);
   check(
-    'schema v4 opens the original DeckVersions class and preserves its current manifest',
+    'the current DeckVersions schema preserves the original current manifest',
     oldCurrent?.revision === 'preserved-before-upgrade',
   );
   const nextGeneration = await store.publications.begin(migrationDeckId);

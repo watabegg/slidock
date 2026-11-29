@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import {
   auditRuntimeRetention,
@@ -15,11 +16,11 @@ async function hash(body) {
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('');
 }
-async function runtime(id = 'a'.repeat(64), label = 'A') {
+async function runtime(id = 'a'.repeat(64), label = 'A', head = '') {
   const bodies = new Map([
     [
       'index.html',
-      `<!doctype html><html><head><base href="/runtimes/${id}/"><title>${label}</title></head><body></body></html>`,
+      `<!doctype html><html><head><base href="/runtimes/${id}/"><title>${label}</title>${head}</head><body></body></html>`,
     ],
     ['_runtime/vue.js', `export const runtime = '${label}'`],
     ['_runtime/bridge.js', 'export const slideSetup = () => ({})'],
@@ -319,6 +320,81 @@ test('pinned documents and all archived assets survive STATIC replacement, inclu
     503,
   );
   assert.equal(staticCalls, 0);
+});
+
+test('deck document CSP matches each runtime HTML for GET and HEAD and leaves static headers intact', async () => {
+  const { options } = memoryOptions();
+  const pinnedScript = '\nwindow.runtimeLabel = "固定";\n';
+  const legacyScript = 'window.runtimeLabel = "legacy";';
+  const fixture = await runtime(
+    'a'.repeat(64),
+    'Pinned',
+    `<script>${pinnedScript.replaceAll('\n', '\r\n')}</script><!-- <script>ignored</script> -->`,
+  );
+  source(options, fixture);
+  const pinned = await publish(options, '# Pinned');
+
+  const legacyHtml = `<!doctype html><html><head><script>${legacyScript}</script><script src="/app.js"></script></head><body></body></html>`;
+  const htmlHeaders = {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'public, max-age=60',
+    etag: '"static-html"',
+    'content-length': String(Buffer.byteLength(legacyHtml)),
+  };
+  const scriptHeaders = { 'content-type': 'text/javascript', 'cache-control': 'max-age=60' };
+  const origin = 'http://localhost';
+  options.loadRuntime = undefined;
+  options.staticAssets.fetch = async (request) => {
+    const isScript = new URL(request.url).pathname === '/app.js';
+    const body = isScript ? 'export {};' : legacyHtml;
+    return new Response(request.method === 'HEAD' ? null : body, {
+      headers: isScript ? scriptHeaders : htmlHeaders,
+    });
+  };
+  const legacy = await publish(options, '# Legacy');
+  const server = createHubServer(options);
+
+  for (const [{ manifest }, script] of [
+    [pinned, pinnedScript],
+    [legacy, legacyScript],
+  ]) {
+    const digest = createHash('sha256').update(script).digest('base64');
+    const expected = `script-src 'self' 'sha256-${digest}'; script-src-attr 'none'; object-src 'none'; base-uri 'self'`;
+    const url = new URL(manifest.entry, origin);
+    const get = await server.fetch(new Request(url));
+    const head = await server.fetch(new Request(url, { method: 'HEAD' }));
+    assert.equal(get.status, 200);
+    assert.equal(head.status, 200);
+    assert.equal(get.headers.get('content-security-policy'), expected);
+    assert.equal(head.headers.get('content-security-policy'), expected);
+    assert.match(
+      await get.text(),
+      new RegExp(`<meta name="hub-revision" content="${manifest.revision}">`),
+    );
+    assert.equal(await head.text(), '');
+  }
+
+  for (const [path, headers] of [
+    ['/', htmlHeaders],
+    ['/index.html', htmlHeaders],
+    ['/app.js', scriptHeaders],
+    [
+      `/runtimes/${fixture.snapshot.id}/index.html`,
+      {
+        'content-type': 'text/html',
+        'cache-control': 'public, max-age=31536000, immutable',
+        'x-content-type-options': 'nosniff',
+        etag: '"opaque-etag"',
+      },
+    ],
+  ]) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await server.fetch(new Request(new URL(path, origin), { method }));
+      assert.equal(response.status, 200, `${method} ${path}`);
+      assert.deepEqual(Object.fromEntries(response.headers), headers, `${method} ${path}`);
+      await response.body?.cancel();
+    }
+  }
 });
 
 test('malformed runtime descriptor and missing pinned HTML return 503', async () => {
