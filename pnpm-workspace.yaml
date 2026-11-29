@@ -3,6 +3,7 @@ packages:
   - apps/*
   - packages/*
 allowBuilds:
+  fs-ext-extra-prebuilt: false
   playwright-chromium: false
   esbuild: true
   workerd: true
