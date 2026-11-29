@@ -100,6 +100,7 @@ async function mountApp(): Promise<void> {
     : new ForwardReceiver({
         replay: (sample) => frames.replayPointer(sample),
         resync: (samples) => frames.resync(samples),
+        cancelResync: () => frames.discardResync(),
         show: showForwardCursor,
         hide: hideForwardCursor,
         viewport: () => ({ width: viewer.clientWidth, height: viewer.clientHeight }),
@@ -152,14 +153,14 @@ async function mountApp(): Promise<void> {
   }
 
   async function setResync(enabled: boolean): Promise<void> {
+    if (!enabled && resyncOnResume) {
+      resyncWanted = false;
+      if (opened && slideshow.actual.visible === true) forwardSender?.cancelResync(state.deckId);
+    }
     await invoke('settings_resync', { enabled });
     if (enabled === resyncOnResume) return;
     resyncOnResume = enabled;
-    if (!enabled) {
-      inputLog?.clear();
-      resyncWanted = false;
-      if (resyncSending) resetForward();
-    }
+    if (!enabled) inputLog?.clear();
     draw();
   }
 
@@ -410,7 +411,6 @@ async function mountApp(): Promise<void> {
     slideshow = next;
     if (state && wasVisible && next.actual.visible !== true) {
       if (resyncOnResume && inputLog) inputLog.dirty = true;
-      if (!presenter) frames.discardResync();
       resetForward();
     }
     if (!presenter) return;
@@ -513,7 +513,9 @@ async function mountApp(): Promise<void> {
           initialized &&
           slideshow.actual.visible === true &&
           switchState.kind !== 'pending' &&
-          frames.pointerSupported()
+          (frames.pointerSupported() ||
+            'cancelResync' in payload ||
+            ('kind' in payload && payload.kind === 'leave'))
         )
           forwardReceiver?.receive(payload, state);
       }),

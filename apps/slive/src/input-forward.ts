@@ -25,7 +25,8 @@ export function slidePoint(width: number, height: number, ratio: number, u: numb
 const idleSample = { u: 0, v: 0, w: 1, h: 1, button: -1, buttons: 0, mods: 0 };
 
 type ResyncResult = 'sent' | 'refused' | 'interrupted';
-type Chunk = Omit<NativePointerResync, 'epoch' | 'seq'>;
+type ResyncChunk = NativePointerResyncChunk & Pick<Scope, 'deckId'>;
+type ResyncCancel = { cancelResync: true } & Pick<Scope, 'deckId'>;
 const chunkSize = 2_000;
 
 export class ForwardSender {
@@ -33,7 +34,7 @@ export class ForwardSender {
   private seq = 0;
   private sending = false;
   private drag: ScopedSample | undefined;
-  private queue: (ScopedSample | Chunk)[] = [];
+  private queue: (ScopedSample | ResyncChunk | ResyncCancel)[] = [];
   private finishResync: ((result: ResyncResult) => void) | undefined;
 
   private readonly send: (input: NativePointerForward) => Promise<boolean>;
@@ -89,6 +90,13 @@ export class ForwardSender {
     });
   }
 
+  cancelResync(deckId: string): void {
+    this.queue = this.queue.filter((entry) => !('samples' in entry));
+    this.completeResync('interrupted');
+    this.queue.unshift({ deckId, cancelResync: true });
+    void this.drain();
+  }
+
   private completeResync(result: ResyncResult): void {
     const finish = this.finishResync;
     this.finishResync = undefined;
@@ -115,6 +123,8 @@ export class ForwardSender {
           } else if (input.index === input.count - 1) {
             this.completeResync('sent');
           }
+        } else if ('cancelResync' in input) {
+          await this.sendResync({ ...input, ...order }).catch(() => false);
         } else {
           await this.send({ ...input, ...order }).catch(() => false);
         }
@@ -128,6 +138,7 @@ export class ForwardSender {
 interface ReceiverDeps {
   replay: (event: NativePointerReplay) => void;
   resync: (samples: NativePointerSample[]) => void;
+  cancelResync: () => void;
   show: (x: number, y: number) => void;
   hide: () => void;
   viewport: () => { width: number; height: number };
@@ -146,6 +157,7 @@ export class ForwardReceiver {
   reset(scope: Scope): void {
     this.seq = undefined;
     this.assembly = undefined;
+    this.deps.cancelResync();
     this.clearInteraction(scope);
   }
 
@@ -164,18 +176,20 @@ export class ForwardReceiver {
     state: Scope & { blackout: boolean },
   ): void {
     if (
-      ('samples' in input ? input.deckId !== state.deckId : !samePointerScope(input, state)) ||
+      ('kind' in input ? !samePointerScope(input, state) : input.deckId !== state.deckId) ||
       input.epoch < this.epoch ||
       (input.epoch === this.epoch && (this.seq === undefined || input.seq <= this.seq))
     )
       return;
-    if (input.epoch > this.epoch) {
+    if (input.epoch > this.epoch || 'cancelResync' in input) {
       this.assembly = undefined;
-      this.clearInteraction(state);
+      this.deps.cancelResync();
     }
+    if (input.epoch > this.epoch) this.clearInteraction(state);
     this.epoch = input.epoch;
     this.seq = input.seq;
 
+    if ('cancelResync' in input) return;
     if ('samples' in input) {
       if (input.index === 0) this.assembly = { index: 0, count: input.count, samples: [] };
       const assembly = this.assembly;

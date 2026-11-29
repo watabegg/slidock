@@ -1,10 +1,10 @@
 import {
   isNativeBridgeDiagnostic,
   isNativeBridgeFailure,
-  isNativeBridgeReady,
   isNativeNavigationAction,
   isNativePointerSample,
   isNativeRenderedReport,
+  parseNativeBridgeReady,
 } from '@slidock/protocol/contracts';
 
 // At most two documents per viewport. Only Rust state may change their routes.
@@ -46,7 +46,7 @@ const previewViewport = { width: 960, height: 540 };
 // The controlled frame protocol is typed here; retain the existing runtime
 // origin, mount, token and revision checks below.
 interface NativeFrameMessage {
-  nativeBridgeReady?: NativeBridgeReady;
+  nativeBridgeReady?: unknown;
   nativeFailure?: NativeBridgeFailure;
   nativeDiagnostic?: NativeBridgeDiagnostic;
   nativeEscape?: boolean;
@@ -61,7 +61,6 @@ function isNativeFrameMessage(value: unknown): value is NativeFrameMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const data = value as Record<string, unknown>;
   return (
-    (!Object.hasOwn(data, 'nativeBridgeReady') || isNativeBridgeReady(data.nativeBridgeReady)) &&
     (!Object.hasOwn(data, 'nativeFailure') || isNativeBridgeFailure(data.nativeFailure)) &&
     (!Object.hasOwn(data, 'nativeDiagnostic') || isNativeBridgeDiagnostic(data.nativeDiagnostic)) &&
     (!Object.hasOwn(data, 'nativeEscape') || data.nativeEscape === true) &&
@@ -421,11 +420,12 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       return false;
     if (!isNativeFrameMessage(event.data)) return true;
     const data = event.data;
+    const ready = parseNativeBridgeReady(data.nativeBridgeReady);
+    if (Object.hasOwn(data, 'nativeBridgeReady') && !ready) return true;
     const prepared = this.preparation?.slot === slot ? this.preparation : null;
     const syncing = this.resyncing?.slot === slot ? this.resyncing : null;
     const expected = prepared?.state ?? this.latest;
-    if (data.nativeBridgeReady && slot.mount !== null && !slot.failed) {
-      const ready = data.nativeBridgeReady;
+    if (ready && slot.mount !== null && !slot.failed) {
       if (ready.deckId !== slot.deckId || ready.mount !== slot.mount) return true;
       if (ready.protocolVersion !== 1) {
         this.fail(slot, 'Web側のNative連携プロトコルが対応していません');

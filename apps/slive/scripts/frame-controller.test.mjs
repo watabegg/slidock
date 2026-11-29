@@ -3,6 +3,7 @@ import vm from 'node:vm';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { ForwardReceiver, ForwardSender } from '../src/input-forward.ts';
 
 const source = fileURLToPath(new URL('../src/frame-controller.ts', import.meta.url));
 const compiled = await build({
@@ -405,6 +406,25 @@ test('pointer capture and replay are limited to the authenticated active main fr
   assert.equal(spare.messages.at(-1)[0].nativePointerReplay, pointerSample);
 });
 
+test('invalid pointer capabilities leave the main frame playable with forwarding disabled', () => {
+  const { controller, frame } = createController();
+  const initial = state();
+  const rendered = [];
+  controller.callbacks.onRendered = (report) => rendered.push(report);
+  controller.update(initial);
+  const ready = pointerReady(frame, initial, 'first', '2');
+  controller.message(ready);
+  controller.setPointerCapture(true);
+  controller.message(renderedMessage(ready, initial));
+  assert.equal(rendered[0]?.documentToken, 'first');
+  assert.equal(controller.pointerSupported(), false);
+  assert.equal(controller.resyncSupported(), false);
+  assert.equal(
+    frame.messages.some(([data]) => 'nativePointerCapture' in data),
+    false,
+  );
+});
+
 function resyncFixture() {
   const fixture = createController();
   const { controller, frame } = fixture;
@@ -477,6 +497,57 @@ test('standby replay waits for its own acknowledgement and keeps page history ah
   assert.equal(spare.messages.at(-1)[0].nativePointerReplay, other);
   assert.equal(controller.stats.swaps, 1);
 });
+
+for (const reason of ['turning forwarding OFF', 'turning resync OFF', 'leaving both ON']) {
+  test(`standby document promotion after ${reason} during replay`, async () => {
+    const { controller, frame, initial, rendered, timers } = resyncFixture();
+    const receiver = new ForwardReceiver({
+      resync: (samples) => controller.resync(samples),
+      cancelResync: () => controller.discardResync(),
+      replay: (event) => controller.replayPointer(event),
+      show() {},
+      hide() {},
+      viewport: () => ({ width: 960, height: 540 }),
+    });
+    const deliver = async (input) => {
+      receiver.receive(input, initial);
+      return true;
+    };
+    const sender = new ForwardSender(deliver, deliver);
+    assert.equal(await sender.resync([pointerSample], initial), 'sent');
+    const spare = controller.standby.frame;
+    const ready = pointerReady(spare, initial, 'fresh', 2);
+    controller.message(ready);
+    controller.message(renderedMessage(ready, initial));
+    const { id } = batch(spare);
+    assert.equal(controller.active.frame, frame);
+
+    if (reason === 'turning forwarding OFF') sender.reset(initial);
+    if (reason === 'turning resync OFF') sender.cancelResync(initial.deckId);
+    await new Promise(setImmediate);
+    acknowledge(controller, ready, id);
+    assert.equal(timers.size, 0);
+    if (reason === 'leaving both ON') {
+      assert.equal(controller.active.frame, spare);
+      assert.deepEqual(
+        rendered.map(({ documentToken }) => documentToken),
+        ['fresh'],
+      );
+    } else {
+      controller.message(renderedMessage(ready, initial));
+      assert.equal(controller.active.frame, frame);
+      assert.equal(spare.src, '');
+      assert.deepEqual(rendered, []);
+      assert.equal(controller.stats.swaps, 0);
+      if (reason === 'turning resync OFF') {
+        sender.sample(pointerSample, initial);
+        assert.equal(frame.messages.at(-1)[0].nativePointerReplay.kind, 'move');
+      } else {
+        assert.equal(frame.messages.at(-1)[0].nativePointerReplay.kind, 'reset');
+      }
+    }
+  });
+}
 
 test('an acknowledgement from a previous page cannot promote the standby frame', () => {
   const { controller, frame, initial } = resyncFixture();

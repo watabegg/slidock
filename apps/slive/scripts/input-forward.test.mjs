@@ -100,6 +100,7 @@ test('receiver rejects stale ordering and wrong scope but replays through blacko
   const dots = [];
   const receiver = new ForwardReceiver({
     replay: (event) => replays.push(event),
+    cancelResync() {},
     show: (x, y) => dots.push([x, y]),
     hide: () => dots.push(null),
     viewport: () => ({ width: 960, height: 600 }),
@@ -139,6 +140,7 @@ test('receiver rejects a delayed click from the first visit after A → B → A'
   const replays = [];
   const receiver = new ForwardReceiver({
     replay: ({ kind }) => replays.push(kind),
+    cancelResync() {},
     show() {},
     hide() {},
     viewport: () => ({ width: 960, height: 600 }),
@@ -241,10 +243,39 @@ for (const result of ['refused', 'interrupted']) {
   });
 }
 
+test('cancelling a resync drops unsent history and keeps queued live input in the same epoch', async () => {
+  const sent = [];
+  let finishChunk;
+  const sender = new ForwardSender(
+    async (input) => (sent.push(input), true),
+    (input) => {
+      sent.push(input);
+      if ('cancelResync' in input) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        finishChunk = resolve;
+      });
+    },
+  );
+  const pending = sender.resync(Array(2_001).fill(sample('click')), scope);
+  await tick();
+  sender.sample(sample('down'), scope);
+  sender.cancelResync(scope.deckId);
+  assert.equal(await pending, 'interrupted');
+  sender.cancelDrag();
+  finishChunk(true);
+  await tick();
+  assert.deepEqual(
+    sent.map((input) => ('samples' in input ? 'chunk' : (input.kind ?? 'cancelResync'))),
+    ['leave', 'chunk', 'cancelResync', 'down', 'cancel'],
+  );
+  assert.equal(new Set(sent.map(({ epoch }) => epoch)).size, 1);
+});
+
 test('receiver assembles only ordered chunks of the same epoch, count and deck', () => {
   const received = [];
   const receiver = new ForwardReceiver({
     resync: (samples) => received.push(samples),
+    cancelResync() {},
     replay() {},
     show() {},
     hide() {},
@@ -272,9 +303,12 @@ test('receiver assembles only ordered chunks of the same epoch, count and deck',
   deliver(3, 2, 1);
   deliver(4, 1, 0, 2, 'different');
   deliver(4, 2, 1);
-  assert.deepEqual(received, []);
   deliver(5, 1, 0);
-  deliver(4, 3, 0, 1);
-  deliver(5, 2, 1);
+  receiver.receive({ epoch: 5, seq: 2, deckId: scope.deckId, cancelResync: true }, scope);
+  deliver(5, 3, 1);
+  assert.deepEqual(received, []);
+  deliver(6, 1, 0);
+  deliver(5, 4, 0, 1);
+  deliver(6, 2, 1);
   assert.deepEqual(received, [[sample('click', { page: 2 }), sample('click', { page: 3 })]]);
 });

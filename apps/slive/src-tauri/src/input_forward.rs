@@ -65,14 +65,30 @@ pub struct PointerForward {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum PointerResync {
+    Chunk(PointerResyncChunk),
+    Cancel(PointerResyncCancel),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PointerResync {
+pub struct PointerResyncChunk {
     deck_id: String,
     epoch: u64,
     seq: u64,
     index: usize,
     count: usize,
     samples: Vec<PointerSample>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PointerResyncCancel {
+    deck_id: String,
+    epoch: u64,
+    seq: u64,
+    cancel_resync: bool,
 }
 
 fn valid_sequence(epoch: u64, seq: u64) -> bool {
@@ -125,15 +141,30 @@ impl PointerForward {
 
 impl PointerResync {
     pub fn validate(&self) -> bool {
+        match self {
+            Self::Chunk(chunk) => chunk.validate(),
+            Self::Cancel(cancel) => {
+                cancel.cancel_resync && valid_sequence(cancel.epoch, cancel.seq)
+            }
+        }
+    }
+
+    pub fn in_scope(&self, session: &Session) -> bool {
+        let deck_id = match self {
+            Self::Chunk(chunk) => &chunk.deck_id,
+            Self::Cancel(cancel) => &cancel.deck_id,
+        };
+        *deck_id == session.deck_id
+    }
+}
+
+impl PointerResyncChunk {
+    fn validate(&self) -> bool {
         valid_sequence(self.epoch, self.seq)
             && (1..=10).contains(&self.count)
             && self.index < self.count
             && self.samples.len() <= 2_000
             && self.samples.iter().all(PointerSample::validate)
-    }
-
-    pub fn in_scope(&self, session: &Session) -> bool {
-        self.deck_id == session.deck_id
     }
 }
 
@@ -222,7 +253,7 @@ mod tests {
     #[test]
     fn validates_resync_chunks_and_nested_samples() {
         let input: PointerForward = serde_json::from_value(sample()).unwrap();
-        let mut chunk = PointerResync {
+        let mut chunk = PointerResyncChunk {
             deck_id: input.deck_id,
             epoch: input.epoch,
             seq: input.seq,
@@ -253,6 +284,29 @@ mod tests {
         let mut payload = serde_json::to_value(&chunk).unwrap();
         payload["samples"] = json!([sample()]);
         assert!(serde_json::from_value::<PointerResync>(payload).is_err());
+    }
+
+    #[test]
+    fn validates_resync_cancellation() {
+        let cancel = json!({ "deckId": "probe", "epoch": 100, "seq": 1, "cancelResync": true });
+        let input: PointerResync = serde_json::from_value(cancel.clone()).unwrap();
+        assert!(input.validate());
+        assert_eq!(serde_json::to_value(input).unwrap(), cancel);
+
+        for (key, value) in [("cancelResync", json!(false)), ("seq", json!(0))] {
+            let mut payload = cancel.clone();
+            payload[key] = value;
+            assert!(
+                !serde_json::from_value::<PointerResync>(payload)
+                    .unwrap()
+                    .validate()
+            );
+        }
+        for (key, value) in [("cancelResync", json!("true")), ("samples", json!([]))] {
+            let mut payload = cancel.clone();
+            payload[key] = value;
+            assert!(serde_json::from_value::<PointerResync>(payload).is_err());
+        }
     }
 
     #[test]

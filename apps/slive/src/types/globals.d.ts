@@ -35,10 +35,13 @@ declare global {
     seq: number;
   }
 
-  interface NativePointerResync {
+  type NativePointerResync = (NativePointerResyncChunk | { cancelResync: true }) & {
     deckId: string;
     epoch: number;
     seq: number;
+  };
+
+  interface NativePointerResyncChunk {
     index: number;
     count: number;
     samples: NativePointerSample[];

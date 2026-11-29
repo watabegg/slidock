@@ -24,6 +24,7 @@ export {
   isNativeNavigationAction,
   isNativePointerSample,
   isNativeRenderedReport,
+  parseNativeBridgeReady,
 } from './guards.js';
 export type {
   NativeBridgeDiagnostic,

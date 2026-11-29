@@ -90,10 +90,21 @@ export function isNativeBridgeReady(value: unknown): value is NativeBridgeReady 
   return (
     isRecord(value) &&
     isPositiveSafeInteger(value.protocolVersion) &&
+    (value.pointerProtocol === undefined ||
+      (typeof value.pointerProtocol === 'number' &&
+        Number.isInteger(value.pointerProtocol) &&
+        value.pointerProtocol >= 0)) &&
     typeof value.deckId === 'string' &&
     typeof value.documentToken === 'string' &&
     (typeof value.mount === 'string' || value.mount === null)
   );
+}
+
+export function parseNativeBridgeReady(value: unknown): NativeBridgeReady | undefined {
+  if (isNativeBridgeReady(value)) return value;
+  if (!isRecord(value)) return undefined;
+  const { pointerProtocol: _pointerProtocol, ...ready } = value;
+  return isNativeBridgeReady(ready) ? ready : undefined;
 }
 
 export function isNativeBridgeFailure(value: unknown): value is NativeBridgeFailure {

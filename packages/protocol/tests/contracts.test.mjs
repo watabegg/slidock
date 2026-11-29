@@ -9,6 +9,7 @@ import {
   isNativeFrameState,
   isNativeNavigationAction,
   isNativeRenderedReport,
+  parseNativeBridgeReady,
   validateCatalog,
   validatePlayerDocument,
 } from '../dist/contracts/index.js';
@@ -188,6 +189,27 @@ test('catalog validation checks current shape and finite JSON metadata', () => {
       ),
     /thumbnail width must be a positive integer/u,
   );
+});
+
+test('bridge ready drops invalid pointer protocol capabilities without losing readiness', () => {
+  const ready = {
+    protocolVersion: 1,
+    deckId: 'course/topic-1',
+    documentToken: 't',
+    mount: null,
+  };
+  assert.deepEqual(parseNativeBridgeReady(ready), ready);
+  for (const pointerProtocol of [0, 1, 2]) {
+    const input = { ...ready, pointerProtocol };
+    assert.equal(isNativeBridgeReady(input), true);
+    assert.deepEqual(parseNativeBridgeReady(input), input);
+  }
+  for (const pointerProtocol of ['2', true, false, {}, [2], null, -1, 1.5, NaN, Infinity]) {
+    const input = { ...ready, pointerProtocol };
+    assert.equal(isNativeBridgeReady(input), false);
+    assert.deepEqual(parseNativeBridgeReady(input), ready);
+    assert.equal(parseNativeBridgeReady({ ...input, mount: 1 }), undefined);
+  }
 });
 
 test('bridge guards enforce field types, action names, and integer bounds', () => {
