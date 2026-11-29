@@ -611,6 +611,9 @@ pub(crate) fn viewer_status(
     phase: FramePhase,
 ) -> Result<(), UiError> {
     require_window(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    if !attempt.validate() {
+        return Err(UiErrorCode::InvalidRequest.into());
+    }
     let role = if window.label() == "presenter" {
         FrameRole::Presenter
     } else {
@@ -636,6 +639,9 @@ pub(crate) fn viewer_retry(
     attempt: FrameAttempt,
 ) -> Result<(), UiError> {
     require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    if !attempt.validate() {
+        return Err(UiErrorCode::InvalidRequest.into());
+    }
     window
         .emit_to(role.label(), "frame-retry", attempt)
         .map_err(|_| UiErrorCode::Unavailable.into())
