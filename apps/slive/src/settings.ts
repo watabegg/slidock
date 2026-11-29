@@ -36,6 +36,7 @@ export function mountSettings(options: {
   const form = document.getElementById('connection-form') as HTMLFormElement;
   const url = document.getElementById('connection-url') as HTMLInputElement;
   const apply = document.getElementById('connection-apply') as HTMLButtonElement;
+  const resync = document.getElementById('resync-on-resume') as HTMLInputElement;
   const themes = [...document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]')];
   const radios = [...form.querySelectorAll<HTMLInputElement>('[name=connection]')];
   let busy = false;
@@ -50,6 +51,7 @@ export function mountSettings(options: {
   };
   const populate = (settings: NativePreferences): void => {
     options.applyTheme(settings.theme);
+    if (!resync.disabled) resync.checked = settings.resyncOnResume;
     url.value = settings.url;
     radios.forEach((radio) => {
       radio.checked = radio.value === settings.connection;
@@ -101,6 +103,20 @@ export function mountSettings(options: {
       }
     };
   });
+  resync.onchange = async () => {
+    const enabled = resync.checked;
+    resync.disabled = true;
+    status.textContent = '';
+    try {
+      await options.setResync(enabled);
+    } catch (error) {
+      console.error('settings resync', error);
+      resync.checked = !enabled;
+      status.textContent = '設定を保存できませんでした';
+    } finally {
+      resync.disabled = false;
+    }
+  };
   form.onsubmit = (event) => {
     event.preventDefault();
     if (busy) return;

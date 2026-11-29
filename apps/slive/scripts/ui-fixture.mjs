@@ -7,7 +7,9 @@
 // the title bar's drag space is under 80px, the page scrolls sideways, the window controls leave
 // the window, or a resize band does not get the pointer at its edge. With an open popover it
 // also fails when the popover reaches below the slide frame, when Tab cannot reach the end
-// button, or when an outside click does not return focus to the chip.
+// button, or when an outside click does not return focus to the chip. With the settings dialog
+// open it fails when the dialog leaves the window or scrolls, or the resync checkbox or status
+// line does not match the case.
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -80,6 +82,7 @@ try {
           time: base.time,
           open: item.open,
           audience: item.audience,
+          settings: item.settings,
         };
         await tab.addInitScript((value) => {
           window.__fixture = value;
@@ -130,6 +133,9 @@ try {
             controls.offsetParent !== null && controls.scrollWidth > controls.clientWidth;
           const dot = document.getElementById('forward-cursor');
           const dotRect = dot.hidden ? null : dot.getBoundingClientRect();
+          const dialog = document.getElementById('settings-dialog');
+          const dialogRect = dialog.open ? dialog.getBoundingClientRect() : null;
+          const resync = document.getElementById('resync-on-resume');
           const popover = document.getElementById('slideshow-popover');
           const library = document.body.classList.contains('library-open');
           const popoverRect = popover.hidden ? null : popover.getBoundingClientRect();
@@ -145,6 +151,13 @@ try {
             popoverBottom: popoverRect && Math.round(popoverRect.bottom * 100) / 100,
             popoverLimit: popoverRect && Math.round(popoverLimit * 100) / 100,
             footerOverflow,
+            dialogFits:
+              dialogRect &&
+              dialogRect.top >= 0 &&
+              dialogRect.bottom <= h &&
+              dialog.scrollHeight <= dialog.clientHeight,
+            resyncChecked: dialogRect && resync.checked,
+            settingsStatus: dialogRect && document.getElementById('settings-status').textContent,
             cursor: dotRect && [
               Math.round((dotRect.left + dotRect.width / 2) * 10) / 10,
               Math.round((dotRect.top + dotRect.height / 2) * 10) / 10,
@@ -173,6 +186,14 @@ try {
           problems.push(`resize ${metrics.resizeMisses.join(',')}`);
         if (metrics.popoverBottom !== null && metrics.popoverBottom > metrics.popoverLimit + 0.5)
           problems.push('popover below the slide frame');
+        if (item.settings) {
+          if (!metrics.dialogFits) problems.push('settings dialog does not fit');
+          if (metrics.resyncChecked !== item.settings.resyncOnResume)
+            problems.push(`resync checked ${metrics.resyncChecked}`);
+          const status = item.settings.saveFails ? '設定を保存できませんでした' : '';
+          if (metrics.settingsStatus !== status)
+            problems.push(`settings status "${metrics.settingsStatus}"`);
+        }
         if (item.open === 'popover') {
           // Tab must reach the end button (when shown) inside the scrolling popover.
           const endShown = await tab.evaluate(() => {
