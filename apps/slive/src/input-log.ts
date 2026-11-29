@@ -6,6 +6,7 @@ export class InputLog {
   private documentToken: string | undefined;
   private samples: NativePointerSample[] = [];
   private drag: NativePointerSample | undefined;
+  private version = 0;
   complete = false;
   dirty = false;
   overflow = false;
@@ -18,6 +19,7 @@ export class InputLog {
   }
 
   clear(): void {
+    this.version++;
     this.samples = [];
     this.drag = undefined;
     this.complete = this.dirty = this.overflow = false;
@@ -26,6 +28,7 @@ export class InputLog {
   record(sample: NativePointerSample, forwarded: boolean): InputLogRecordResult {
     if (this.overflow || sample.kind === 'leave' || (sample.kind === 'move' && !this.drag))
       return 'ignored';
+    this.version++;
     if (this.samples.length === maxSamples) {
       this.samples = [];
       this.drag = undefined;
@@ -40,11 +43,20 @@ export class InputLog {
     return 'recorded';
   }
 
-  interrupt(): void {
-    if (this.drag) this.record({ ...this.drag, kind: 'cancel', button: -1, buttons: 0 }, true);
+  interrupt(forwarded = true): InputLogRecordResult {
+    if (!this.drag) return 'ignored';
+    return this.record({ ...this.drag, kind: 'cancel', button: -1, buttons: 0 }, forwarded);
   }
 
   snapshot(): NativePointerSample[] {
     return this.samples.slice();
+  }
+
+  snapshotVersion(): number {
+    return this.version;
+  }
+
+  confirm(version: number): void {
+    if (version === this.version && !this.overflow) this.dirty = false;
   }
 }

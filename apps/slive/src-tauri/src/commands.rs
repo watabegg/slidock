@@ -90,20 +90,45 @@ pub(crate) struct Display {
     y: i32,
     scale: f64,
 }
+#[derive(Clone, Copy)]
+enum CommandRole {
+    Viewer,
+    Presenter,
+    Audience,
+}
+
+impl CommandRole {
+    fn check(self, label: &str) -> Result<(), String> {
+        let allowed = match self {
+            Self::Viewer => matches!(label, "presenter" | "audience"),
+            Self::Presenter => label == "presenter",
+            Self::Audience => label == "audience",
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(match self {
+                Self::Viewer => "command is restricted to native viewer windows",
+                Self::Presenter => "presenter command",
+                Self::Audience => "audience command",
+            }
+            .into())
+        }
+    }
+}
+
 pub(crate) fn require_window(window: &WebviewWindow) -> Result<(), String> {
-    if matches!(window.label(), "presenter" | "audience") {
-        Ok(())
-    } else {
-        Err("command is restricted to native viewer windows".into())
-    }
+    CommandRole::Viewer.check(window.label())
 }
+
 pub(crate) fn require_presenter(window: &WebviewWindow) -> Result<(), String> {
-    if window.label() == "presenter" {
-        Ok(())
-    } else {
-        Err("presenter command".into())
-    }
+    CommandRole::Presenter.check(window.label())
 }
+
+fn require_audience(window: &WebviewWindow) -> Result<(), String> {
+    CommandRole::Audience.check(window.label())
+}
+
 #[tauri::command]
 pub(crate) fn snapshot(
     window: WebviewWindow,
@@ -190,7 +215,9 @@ pub(crate) fn pointer_forward(
     if !input.validate() {
         return Err(UiErrorCode::InvalidRequest.into());
     }
-    emit_pointer(&app, &state, &input, |session| input.in_scope(session))
+    emit_pointer(&app, &state, &input, false, |session| {
+        input.in_scope(session)
+    })
 }
 
 #[tauri::command]
@@ -206,13 +233,20 @@ pub(crate) fn pointer_resync(
     if !input.validate() {
         return Err(UiErrorCode::InvalidRequest.into());
     }
-    emit_pointer(&app, &state, &input, |session| input.in_scope(session))
+    emit_pointer(
+        &app,
+        &state,
+        &input,
+        matches!(input, PointerResync::Cancel(_)),
+        |session| input.in_scope(session),
+    )
 }
 
 fn emit_pointer(
     app: &tauri::AppHandle,
     state: &Runtime,
     input: &(impl serde::Serialize + Clone),
+    cancellation: bool,
     in_scope: impl FnOnce(&Session) -> bool,
 ) -> Result<bool, UiError> {
     let slideshow = state
@@ -223,9 +257,10 @@ fn emit_pointer(
         .controller
         .lock()
         .map_err(|_| UiErrorCode::Unavailable)?;
-    if slideshow.state.actual.visible != Some(true)
-        || controller.deck_switch.is_pending()
-        || !in_scope(&controller.session)
+    if !in_scope(&controller.session)
+        || (!cancellation
+            && (slideshow.state.actual.visible != Some(true)
+                || controller.deck_switch.is_pending()))
     {
         return Ok(false);
     }
@@ -237,16 +272,21 @@ fn emit_pointer(
 #[tauri::command]
 pub(crate) fn pointer_resync_result(
     window: WebviewWindow,
+    state: tauri::State<Runtime>,
     input: serde_json::Value,
 ) -> Result<(), UiError> {
-    require_window(&window).map_err(|_| UiErrorCode::Forbidden)?;
-    if window.label() != "audience" {
-        return Err(UiErrorCode::Forbidden.into());
-    }
+    require_audience(&window).map_err(|_| UiErrorCode::Forbidden)?;
     let input: PointerResyncOutcome =
         serde_json::from_value(input).map_err(|_| UiErrorCode::InvalidRequest)?;
     if !input.validate() {
         return Err(UiErrorCode::InvalidRequest.into());
+    }
+    let controller = state
+        .controller
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    if !input.in_scope(&controller.session) {
+        return Ok(());
     }
     window
         .emit_to("presenter", "pointer-resync-result", input)
@@ -540,11 +580,12 @@ pub(crate) async fn capture(
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub(crate) fn capture(
-    _window: WebviewWindow,
+    window: WebviewWindow,
     _label: String,
     _name: String,
     _focus: Option<bool>,
 ) -> Result<(), String> {
+    require_presenter(&window)?;
     Err("capture is Linux PoC only".into())
 }
 #[tauri::command]
@@ -648,6 +689,34 @@ pub(crate) fn viewer_retry(
 }
 
 #[tauri::command]
+pub(crate) fn viewer_reload(
+    window: WebviewWindow,
+    state: tauri::State<Runtime>,
+    deck_id: String,
+    revision: String,
+) -> Result<bool, UiError> {
+    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    let controller = state
+        .controller
+        .lock()
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    if controller.deck_switch.is_pending()
+        || deck_id != controller.session.deck_id
+        || revision != controller.session.revision
+    {
+        return Ok(false);
+    }
+    window
+        .emit_to(
+            "audience",
+            "frame-reload",
+            serde_json::json!({ "deckId": deck_id, "revision": revision }),
+        )
+        .map_err(|_| UiErrorCode::Unavailable)?;
+    Ok(true)
+}
+
+#[tauri::command]
 pub(crate) fn displays(window: WebviewWindow) -> Result<Vec<Display>, String> {
     require_presenter(&window)?;
     Ok(window
@@ -668,9 +737,7 @@ pub(crate) fn displays(window: WebviewWindow) -> Result<Vec<Display>, String> {
 }
 #[tauri::command]
 pub(crate) fn audience_exit_fullscreen(window: WebviewWindow) -> Result<(), String> {
-    if window.label() != "audience" {
-        return Err("audience command".into());
-    }
+    require_audience(&window)?;
     window.set_fullscreen(false).map_err(|e| e.to_string())?;
     crate::slideshow::refresh(window.app_handle());
     Ok(())
@@ -778,4 +845,99 @@ pub(crate) async fn settings_connect(
 pub(crate) fn settings_restart(window: WebviewWindow, app: tauri::AppHandle) -> Result<(), String> {
     require_presenter(&window)?;
     app.restart();
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::CommandRole;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn registered_command_roles() {
+        let table = [
+            (
+                CommandRole::Viewer,
+                true,
+                true,
+                &[
+                    "settings_get",
+                    "snapshot",
+                    "transition",
+                    "deck_switch_report",
+                    "viewer_ready",
+                    "viewer_status",
+                    "slideshow_get",
+                ][..],
+            ),
+            (
+                CommandRole::Presenter,
+                true,
+                false,
+                &[
+                    "settings_theme",
+                    "settings_resync",
+                    "settings_connect",
+                    "settings_restart",
+                    "catalog_page",
+                    "pointer_forward",
+                    "pointer_resync",
+                    "deck_switch_request",
+                    "read_notes",
+                    "save_notes",
+                    "viewer_retry",
+                    "viewer_reload",
+                    "capture",
+                    "qa_audience_next",
+                    "qa_reopen_notes",
+                    "qa_control_url",
+                    "displays",
+                    "slideshow_apply",
+                    "slideshow_swap",
+                    "slideshow_end",
+                    "presenter_window_get",
+                    "presenter_window_minimize",
+                    "presenter_window_toggle_maximize",
+                    "presenter_window_start_resize",
+                    "app_exit",
+                ][..],
+            ),
+            (
+                CommandRole::Audience,
+                false,
+                true,
+                &["pointer_resync_result", "audience_exit_fullscreen"][..],
+            ),
+        ];
+        let registered: BTreeSet<_> = include_str!("main.rs")
+            .split_once("tauri::generate_handler![")
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| entry.rsplit_once("::").unwrap().1)
+            .collect();
+        let mut covered = BTreeSet::new();
+        for (guard, presenter, audience, commands) in table {
+            for &command in commands {
+                assert!(covered.insert(command), "{command} appears twice");
+                for (label, allowed) in [
+                    ("presenter", presenter),
+                    ("audience", audience),
+                    ("third-window", false),
+                    ("Presenter", false),
+                ] {
+                    assert_eq!(
+                        guard.check(label).is_ok(),
+                        allowed,
+                        "{command} from {label}"
+                    );
+                }
+            }
+        }
+        assert_eq!(registered, covered);
+    }
 }

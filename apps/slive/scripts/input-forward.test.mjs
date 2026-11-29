@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ForwardReceiver, ForwardSender, slidePoint } from '../src/input-forward.ts';
 
-const scope = { deckId: 'deck', page: 1, clickIndex: 0, blackout: false };
+const scope = { deckId: 'deck', revision: 'v1', page: 1, clickIndex: 0, blackout: false };
+const request = {
+  deckId: scope.deckId,
+  revision: scope.revision,
+  documentToken: 'presenter-doc',
+  requestId: 1,
+};
 const sample = (kind, fields = {}) => ({
   kind,
   u: 0.5,
@@ -182,7 +188,7 @@ test('resync serializes a reset, bounded chunks and newly queued live input', as
     async (input) => (sent.push(input), true),
   );
   const history = Array.from({ length: 4_001 }, (_, i) => sample('click', { page: i + 1 }));
-  const result = sender.resync(history, scope);
+  const result = sender.resync(request, history, scope);
   sender.sample(sample('move'), scope);
   sender.sample(sample('move', { u: 0.6 }), scope);
   sender.sample(sample('click'), scope);
@@ -223,16 +229,20 @@ for (const result of ['refused', 'interrupted']) {
     const sender = new ForwardSender(
       async (input) => (live.push(input), true),
       (input) => {
+        if ('cancelResync' in input) return Promise.resolve(true);
         chunks.push(input);
         return new Promise((resolve) => {
           finish = resolve;
         });
       },
     );
-    const pending = sender.resync(Array(2_001).fill(sample('click')), scope);
+    const pending = sender.resync(request, Array(2_001).fill(sample('click')), scope);
     await tick();
     assert.equal(chunks.length, 1);
-    if (result === 'interrupted') sender.reset(scope);
+    if (result === 'interrupted') {
+      sender.cancelResync(request);
+      sender.reset(scope);
+    }
     sender.sample(sample('click'), scope);
     finish(result !== 'refused');
     assert.equal(await pending, result);
@@ -256,10 +266,10 @@ test('cancelling a resync drops unsent history and keeps queued live input in th
       });
     },
   );
-  const pending = sender.resync(Array(2_001).fill(sample('click')), scope);
+  const pending = sender.resync(request, Array(2_001).fill(sample('click')), scope);
   await tick();
   sender.sample(sample('down'), scope);
-  sender.cancelResync(scope.deckId);
+  sender.cancelResync(request);
   assert.equal(await pending, 'interrupted');
   sender.cancelDrag();
   finishChunk(true);
@@ -271,44 +281,83 @@ test('cancelling a resync drops unsent history and keeps queued live input in th
   assert.equal(new Set(sent.map(({ epoch }) => epoch)).size, 1);
 });
 
-test('receiver assembles only ordered chunks of the same epoch, count and deck', () => {
+test('sender keeps delivering the same request across an interaction epoch reset', async () => {
+  const chunks = [];
+  let finishFirst;
+  const sender = new ForwardSender(
+    async () => true,
+    (input) => {
+      chunks.push(input);
+      if (chunks.length === 1)
+        return new Promise((resolve) => {
+          finishFirst = resolve;
+        });
+      return Promise.resolve(true);
+    },
+  );
+  const delivery = sender.resync(request, Array(2_001).fill(sample('click')), scope);
+  await tick();
+  sender.reset({ ...scope, page: 2 });
+  finishFirst(true);
+  assert.equal(await delivery, 'sent');
+  assert.equal(chunks[0].requestId, chunks[1].requestId);
+  assert.equal(chunks[0].documentToken, chunks[1].documentToken);
+  assert.equal(chunks[1].epoch, chunks[0].epoch + 1);
+});
+
+test('receiver assembles by request across epoch/scope changes and reports mismatched chunks', () => {
   const received = [];
+  const cancelled = [];
+  const outcomes = [];
   const receiver = new ForwardReceiver({
-    resync: (samples) => received.push(samples),
-    cancelResync() {},
+    resync: (scope, samples) => received.push([scope, samples]),
+    cancelResync: (scope) => cancelled.push(scope.requestId),
+    outcome: (outcome) => outcomes.push([outcome.requestId, outcome.result]),
     replay() {},
     show() {},
     hide() {},
     viewport: () => ({ width: 960, height: 600 }),
   });
-  const deliver = (epoch, seq, index, count = 2, deckId = scope.deckId) =>
+  const deliver = (requestId, epoch, seq, index, overrides = {}) =>
     receiver.receive(
       {
+        ...request,
+        requestId,
         epoch,
         seq,
         index,
-        count,
-        deckId,
+        count: 2,
         samples: [sample('click', { page: 2 + index })],
+        ...overrides,
       },
       scope,
     );
-  deliver(1, 1, 0);
-  deliver(1, 2, 2);
-  deliver(1, 3, 1);
-  deliver(2, 1, 0);
-  deliver(2, 2, 1, 3);
-  deliver(3, 1, 0);
+  deliver(1, 1, 1, 0);
+  deliver(1, 1, 2, 2);
+  deliver(1, 1, 3, 1);
+  deliver(2, 2, 1, 0);
+  deliver(2, 2, 2, 1, { count: 3 });
+  deliver(3, 3, 1, 0);
   receiver.reset(scope);
-  deliver(3, 2, 1);
-  deliver(4, 1, 0, 2, 'different');
-  deliver(4, 2, 1);
-  deliver(5, 1, 0);
-  receiver.receive({ epoch: 5, seq: 2, deckId: scope.deckId, cancelResync: true }, scope);
-  deliver(5, 3, 1);
-  assert.deepEqual(received, []);
-  deliver(6, 1, 0);
-  deliver(5, 4, 0, 1);
-  deliver(6, 2, 1);
-  assert.deepEqual(received, [[sample('click', { page: 2 }), sample('click', { page: 3 })]]);
+  deliver(3, 4, 1, 1, { documentToken: 'stale-doc' });
+  deliver(3, 4, 2, 1, { revision: 'old' });
+  deliver(3, 4, 3, 1);
+  receiver.receive({ ...request, epoch: 4, seq: 4, cancelResync: true }, scope);
+  receiver.receive({ ...request, requestId: 3, epoch: 4, seq: 5, cancelResync: true }, scope);
+  deliver(4, 5, 1, 0);
+  receiver.receive({ ...request, requestId: 4, epoch: 6, seq: 1, cancelResync: true }, scope);
+  deliver(4, 6, 2, 1);
+  deliver(5, 7, 1, 0);
+  receiver.invalidate(scope, 'failed');
+  deliver(5, 7, 2, 1);
+  assert.deepEqual(received, [
+    [{ ...request, requestId: 3 }, [sample('click', { page: 2 }), sample('click', { page: 3 })]],
+  ]);
+  assert.deepEqual(cancelled, [3]);
+  assert.deepEqual(outcomes, [
+    [1, 'failed'],
+    [2, 'failed'],
+    [4, 'cancelled'],
+    [5, 'failed'],
+  ]);
 });

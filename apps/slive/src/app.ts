@@ -5,12 +5,25 @@ import { mountPresenterView, renderPresenter, renderTime } from './presenter-vie
 import { acceptsSwitch, initialDeckSwitch, nextPreview } from './deck-switch';
 import { initialSlideshow, slideshowActions } from './slideshow';
 import { initialWindowState, resizeEdge } from './window-state';
-import { ForwardReceiver, ForwardSender, samePointerScope } from './input-forward';
+import {
+  ForwardReceiver,
+  ForwardSender,
+  samePointerScope,
+  sameResyncRequest,
+} from './input-forward';
 import { InputLog } from './input-log';
 import { hideForwardCursor, mountForwardCursor, showForwardCursor } from './forward-cursor';
 import { LeaveGuard } from './leave-guard';
 import { NoteDrafts } from './note-drafts';
-import type { DeckSwitch, NextPreview, SlideshowState, UiError, UiErrorCode } from './contract';
+import type {
+  DeckSwitch,
+  FrameHealth,
+  NextPreview,
+  ResyncState,
+  SlideshowState,
+  UiError,
+  UiErrorCode,
+} from './contract';
 
 const codes: ReadonlySet<string> = new Set<UiErrorCode>([
   'forbidden',
@@ -51,8 +64,17 @@ async function mountApp(): Promise<void> {
   let forwardOn = true;
   let forwardDocument: string | undefined;
   let resyncOnResume = false;
-  let resyncWanted = false;
-  let resyncSending = false;
+  let resyncRequestId = Date.now() * 1000;
+  let resyncIssue: 'failed' | 'unsupported' | undefined;
+  let resync:
+    | {
+        request: NativeResyncRequest;
+        version: number;
+        watchdog: number | undefined;
+      }
+    | undefined;
+  const frameStatuses: Partial<Record<NativeFrameRole, NativeFrameStatus>> = {};
+  const futureAudienceStatuses = new Map<number, NativeFrameStatus>();
   const inputLog = presenter ? new InputLog() : undefined;
 
   const { invoke } = window.__TAURI__.core;
@@ -99,8 +121,9 @@ async function mountApp(): Promise<void> {
     ? undefined
     : new ForwardReceiver({
         replay: (sample) => frames.replayPointer(sample),
-        resync: (samples) => frames.resync(samples),
-        cancelResync: () => frames.discardResync(),
+        resync: (request, samples) => frames.resync(request, samples),
+        cancelResync: (request) => frames.discardResync(request),
+        outcome: reportResync,
         show: showForwardCursor,
         hide: hideForwardCursor,
         viewport: () => ({ width: viewer.clientWidth, height: viewer.clientHeight }),
@@ -124,67 +147,211 @@ async function mountApp(): Promise<void> {
     );
   }
 
-  function resetForward(audienceScope = state): void {
+  function matchesDeck(scope: Pick<NativeSession, 'deckId' | 'revision'>): boolean {
+    return state?.deckId === scope.deckId && state.revision === scope.revision;
+  }
+
+  function matchesAttempt(attempt: NativeFrameAttempt): boolean {
+    return matchesDeck(attempt) && state.sessionRevision === attempt.sessionRevision;
+  }
+
+  function acceptStatus(status: NativeFrameStatus): void {
+    if (status.role === 'audience' && (!state || status.sessionRevision > state.sessionRevision)) {
+      const queued = futureAudienceStatuses.get(status.sessionRevision);
+      if (!queued || newerStatus(status, queued))
+        futureAudienceStatuses.set(status.sessionRevision, status);
+      return;
+    }
+    if (!matchesAttempt(status)) return;
+    const previous = frameStatuses[status.role];
+    if (previous && !newerStatus(status, previous)) return;
+    frameStatuses[status.role] = status;
+    if (
+      status.role === 'audience' &&
+      status.phase === 'loading' &&
+      previous?.phase === 'ready' &&
+      matchesDeck(previous) &&
+      inputLog?.complete
+    )
+      inputLog.dirty = true;
+    if (presenter && status.role === 'presenter') {
+      if (status.phase === 'ready') viewer.removeAttribute('data-frame-state');
+      else viewer.setAttribute('data-frame-state', status.phase);
+    }
+    draw();
+  }
+
+  function newerStatus(next: NativeFrameStatus, previous: NativeFrameStatus): boolean {
+    const phaseOrder = { loading: 0, ready: 1, failed: 2 };
+    if (next.attemptId !== previous.attemptId) return next.attemptId > previous.attemptId;
+    if (next.sessionRevision !== previous.sessionRevision)
+      return next.sessionRevision > previous.sessionRevision;
+    return phaseOrder[next.phase] > phaseOrder[previous.phase];
+  }
+
+  function attemptOf(status: NativeFrameStatus): NativeFrameAttempt {
+    const { deckId, revision, sessionRevision, attemptId } = status;
+    return { deckId, revision, sessionRevision, attemptId };
+  }
+
+  function frameHealth(role: NativeFrameRole): FrameHealth {
+    const status = frameStatuses[role];
+    if (!opened) return 'ok';
+    if (!status || !matchesDeck(status)) return 'loading';
+    return status.phase === 'ready' ? 'ok' : status.phase;
+  }
+
+  function reportResync(input: NativePointerResyncOutcome): void {
+    void invoke('pointer_resync_result', { input }).catch(console.error);
+  }
+
+  function interruptLog(forwarded: boolean): boolean {
+    if (inputLog?.interrupt(forwarded) !== 'overflowed') return false;
+    cancelResync();
+    return true;
+  }
+
+  function resetInteraction(previous = state): void {
     if (forwardSender) {
-      inputLog?.interrupt();
+      interruptLog(!resync && shouldCapture());
       frames.setPointerCapture(false);
       forwardSender.reset(opened && slideshow.actual.visible === true ? state : undefined);
-    } else if (audienceScope) {
-      forwardReceiver?.reset(audienceScope);
-    }
+    } else if (previous) forwardReceiver?.reset(previous);
+  }
+
+  function finishResync(): void {
+    if (resync?.watchdog !== undefined) window.clearTimeout(resync.watchdog);
+    resync = undefined;
+  }
+
+  function cancelResync(): void {
+    if (!resync) return;
+    const { request } = resync;
+    finishResync();
+    forwardSender?.cancelResync(request);
+  }
+
+  function invalidateDocument(): void {
+    if (presenter) {
+      cancelResync();
+      resetInteraction();
+      resyncIssue = undefined;
+      forwardDocument = undefined;
+      inputLog?.clear();
+    } else if (state) forwardReceiver?.invalidate(state, 'failed');
   }
 
   function toggleForwarding(): void {
     if (!canToggleForwarding()) return;
     forwardOn = !forwardOn;
     if (!forwardOn) {
-      resyncWanted = false;
-      resetForward();
-    } else if (
-      resyncOnResume &&
-      inputLog?.complete &&
-      inputLog.dirty &&
-      !inputLog.overflow &&
-      frames.resyncSupported()
-    ) {
-      resyncWanted = true;
+      cancelResync();
+      resetInteraction();
+    } else if (inputLog?.dirty) {
+      startResync();
     }
     draw();
   }
 
   async function setResync(enabled: boolean): Promise<void> {
-    if (!enabled && resyncOnResume) {
-      resyncWanted = false;
-      if (opened && slideshow.actual.visible === true) forwardSender?.cancelResync(state.deckId);
-    }
     await invoke('settings_resync', { enabled });
     if (enabled === resyncOnResume) return;
     resyncOnResume = enabled;
-    if (!enabled) inputLog?.clear();
+    if (!enabled) {
+      cancelResync();
+      inputLog?.clear();
+      if (resyncIssue === 'failed') resyncIssue = undefined;
+    }
     draw();
   }
 
-  function sendResync(): void {
-    if (!resyncWanted || resyncSending || !forwardSender || !inputLog || !shouldCapture()) return;
-    if (inputLog.overflow) {
-      resyncWanted = false;
+  function resyncState(): ResyncState {
+    if (!resyncOnResume) return 'off';
+    if (inputLog?.overflow) return 'overflow';
+    const supported = frames.resyncSupported();
+    if (supported === undefined) return 'unknown';
+    if (!supported || resyncIssue === 'unsupported') return 'unsupported';
+    return resyncIssue ?? 'ok';
+  }
+
+  function receiveResync(outcome: NativePointerResyncOutcome): void {
+    if (!resync || !matchesDeck(outcome) || !sameResyncRequest(resync.request, outcome)) return;
+    if (outcome.result === 'promoted') {
+      if (resync.watchdog !== undefined) window.clearTimeout(resync.watchdog);
+      resync.watchdog = undefined;
       return;
     }
-    resyncSending = true;
-    void forwardSender.resync(inputLog.snapshot(), state).then((result) => {
-      resyncSending = false;
-      if (result !== 'interrupted') resyncWanted = false;
-      if (result === 'sent') inputLog.dirty = false;
+    if (outcome.result === 'completed') inputLog?.confirm(resync.version);
+    if (outcome.result === 'failed' || outcome.result === 'unsupported')
+      resyncIssue = outcome.result;
+    if (outcome.result === 'failed') cancelResync();
+    else finishResync();
+    draw();
+  }
+
+  function startResync(): void {
+    if (
+      !resyncOnResume ||
+      !forwardDocument ||
+      !forwardSender ||
+      !inputLog?.complete ||
+      inputLog.overflow ||
+      !shouldCapture() ||
+      frames.resyncSupported() !== true ||
+      resyncIssue === 'unsupported'
+    )
+      return;
+    cancelResync();
+    resyncIssue = undefined;
+    if (interruptLog(false)) {
       draw();
+      return;
+    }
+    const request = {
+      requestId: ++resyncRequestId,
+      documentToken: forwardDocument,
+      deckId: state.deckId,
+      revision: state.revision,
+    };
+    const failed = () => {
+      if (resync?.request !== request || resync.watchdog === undefined) return;
+      cancelResync();
+      resyncIssue = 'failed';
+      draw();
+    };
+    inputLog.dirty = true;
+    resync = {
+      request,
+      version: inputLog.snapshotVersion(),
+      // The standby render and replay each have their own deadline.
+      watchdog: window.setTimeout(failed, 25_000),
+    };
+    void forwardSender.resync(request, inputLog.snapshot(), state).then((delivery) => {
+      if (delivery !== 'sent') failed();
     });
+  }
+
+  function retryFrame(button: HTMLButtonElement): void | Promise<void> {
+    const role = button.dataset.frameRole;
+    if (role !== 'presenter' && role !== 'audience') return;
+    const status = frameStatuses[role];
+    if (status?.phase !== 'failed' || !matchesAttempt(status)) return;
+    if (role === 'presenter') frames.retry();
+    else return invoke('viewer_retry', { role, attempt: attemptOf(status) });
+  }
+
+  async function reopenDeck(): Promise<void> {
+    if (!opened || !inputLog?.overflow || shortcutsBlocked() || switchState.kind === 'pending')
+      return;
+    const scope = { deckId: state.deckId, revision: state.revision };
+    if ((await invoke('viewer_reload', scope)) && matchesDeck(scope)) frames.reload();
   }
 
   function draw(): void {
     if (!presenter || !isReady()) return;
     const record = shouldRecord();
-    if (!record) inputLog?.interrupt();
+    if (!record) interruptLog(false);
     frames.setPointerCapture(shouldCapture() || record);
-    sendResync();
     const supported = frames.pointerSupported();
     const currentSwitch = switchState;
     const pending = currentSwitch.kind === 'pending';
@@ -203,8 +370,8 @@ async function mountApp(): Promise<void> {
           ? { kind: 'failed', targetTitle: title(currentSwitch.deckId), error: currentSwitch.error }
           : { kind: 'idle' },
       alert,
-      frame: { presenter: 'ok', audience: 'ok' },
-      resync: { state: 'off' },
+      frame: { presenter: frameHealth('presenter'), audience: frameHealth('audience') },
+      resync: { state: resyncState() },
       page: state.page,
       pages: totals.length,
       clickIndex: state.clickIndex,
@@ -286,7 +453,7 @@ async function mountApp(): Promise<void> {
   }
 
   function showHome(open: boolean): void {
-    if (open && !homeOpen) resetForward();
+    if (open && !homeOpen) resetInteraction();
     homeOpen = open;
     if (!open) syncPreview();
     draw();
@@ -301,13 +468,27 @@ async function mountApp(): Promise<void> {
     const changedPosition = !state || next.deckId !== state.deckId || next.page !== state.page;
     const previous = state;
     state = next;
-    if (previous && (!samePointerScope(previous, next) || previous.blackout !== next.blackout))
-      resetForward(previous);
+    if (previous && (previous.deckId !== next.deckId || previous.revision !== next.revision)) {
+      if (presenter) invalidateDocument();
+      else {
+        forwardReceiver?.invalidate(previous, 'cancelled');
+        resetInteraction(previous);
+      }
+    } else if (
+      previous &&
+      (!samePointerScope(previous, next) || previous.blackout !== next.blackout)
+    )
+      resetInteraction(previous);
     if (committed) {
       opened = true;
       alert = null;
     }
     if (opened || !presenter) frames.update(state);
+    const audienceStatus = futureAudienceStatuses.get(next.sessionRevision);
+    if (audienceStatus) acceptStatus(audienceStatus);
+    for (const revision of futureAudienceStatuses.keys()) {
+      if (revision <= next.sessionRevision) futureAudienceStatuses.delete(revision);
+    }
     if (!presenter) el('blackout')!.hidden = !state.blackout;
     if (presenter) {
       if (committed) showHome(false);
@@ -335,7 +516,14 @@ async function mountApp(): Promise<void> {
     }
     if (!acceptsSwitch(switchState, next)) return;
     switchState = next;
-    if (next.kind === 'pending') resetForward();
+    if (next.kind === 'pending') {
+      cancelResync();
+      if (!presenter) {
+        forwardReceiver?.invalidate(state, 'cancelled');
+        frames.discardResync();
+      }
+      resetInteraction();
+    }
     frames.discardPreparation();
     if (
       presenter &&
@@ -412,8 +600,13 @@ async function mountApp(): Promise<void> {
     const wasVisible = slideshow.actual.visible === true;
     slideshow = next;
     if (state && wasVisible && next.actual.visible !== true) {
-      if (resyncOnResume && inputLog) inputLog.dirty = true;
-      resetForward();
+      if (inputLog?.complete) inputLog.dirty = true;
+      cancelResync();
+      if (!presenter) {
+        forwardReceiver?.invalidate(state, 'cancelled');
+        frames.discardResync();
+      }
+      resetInteraction();
     }
     if (!presenter) return;
     if (leave?.state)
@@ -496,6 +689,8 @@ async function mountApp(): Promise<void> {
   ];
   if (presenter) {
     subscriptions.push(
+      listen('pointer-resync-result', ({ payload }) => receiveResync(payload)),
+      listen('frame-status', ({ payload }) => acceptStatus(payload)),
       listen('presenter-window-state', ({ payload }) => {
         windowEventCount++;
         windowState = payload;
@@ -513,13 +708,25 @@ async function mountApp(): Promise<void> {
       listen('pointer-forward', ({ payload }) => {
         if (
           initialized &&
-          slideshow.actual.visible === true &&
-          switchState.kind !== 'pending' &&
-          (frames.pointerSupported() ||
-            'cancelResync' in payload ||
-            ('kind' in payload && payload.kind === 'leave'))
+          ('cancelResync' in payload ||
+            (slideshow.actual.visible === true &&
+              switchState.kind !== 'pending' &&
+              (!('kind' in payload) || frames.pointerSupported() || payload.kind === 'leave')))
         )
           forwardReceiver?.receive(payload, state);
+      }),
+      listen('frame-retry', ({ payload }) => {
+        const status = frameStatuses.audience;
+        if (
+          status?.phase === 'failed' &&
+          status.attemptId === payload.attemptId &&
+          matchesAttempt(status) &&
+          matchesAttempt(payload)
+        )
+          frames.retry();
+      }),
+      listen('frame-reload', ({ payload }) => {
+        if (initialized && matchesDeck(payload)) frames.reload();
       }),
     );
   }
@@ -548,20 +755,15 @@ async function mountApp(): Promise<void> {
     onPointer: (sample) => {
       if (!forwardSender) return;
       const forward = shouldCapture();
-      if (shouldRecord()) {
-        inputLog?.record(sample, forward);
-        if (inputLog?.overflow) draw();
+      if (shouldRecord() && inputLog?.record(sample, forward && !resync) === 'overflowed') {
+        cancelResync();
+        draw();
       }
       if (forward) forwardSender.sample(sample, state);
     },
     onRendered: (report, origin) => {
-      if (forwardDocument && forwardDocument !== report.documentToken) {
-        if (forwardSender) resetForward();
-        // An audience-only reload clears the frame's drag without changing the sender's epoch.
-        else hideForwardCursor();
-      }
       if (inputLog && forwardDocument !== report.documentToken) {
-        resyncWanted = false;
+        if (forwardDocument) invalidateDocument();
         inputLog.document(report.documentToken, resyncOnResume);
       }
       forwardDocument = report.documentToken;
@@ -571,10 +773,20 @@ async function mountApp(): Promise<void> {
     },
     onDiagnostic: (diagnostic, origin) =>
       void invoke('viewer_ready', { report: { diagnostic, origin } }).catch(console.error),
-    onError: (cause) => {
-      console.error('Slive frame', cause);
-      alert = { code: 'deck_load_failed' };
+    onError: (cause) => console.error('Slive frame', cause),
+    onInvalidated: () => {
+      invalidateDocument();
       draw();
+    },
+    onResyncOutcome: reportResync,
+    onStatus: (status) => {
+      if (presenter) acceptStatus(status);
+      else {
+        frameStatuses.audience = status;
+        void invoke('viewer_status', { attempt: attemptOf(status), phase: status.phase }).catch(
+          console.error,
+        );
+      }
     },
   });
   if (presenter) {
@@ -651,6 +863,7 @@ async function mountApp(): Promise<void> {
     getDrafts: () => notes?.snapshot() ?? {},
     rendered,
     getOrigin: () => viewerOrigin,
+    getFrameDocumentToken: (id) => (id === 'deck' ? frames : nextFrames)?.documentToken() ?? null,
     toggleForwarding,
     forwarding: shouldCapture,
     resyncEnabled: () => resyncOnResume,
@@ -720,7 +933,7 @@ async function mountApp(): Promise<void> {
     // Focusing the deck iframe can also blur the top-level window.
     setTimeout(() => {
       if (!document.hasFocus() && shouldCapture()) {
-        resetForward();
+        resetInteraction();
         draw();
       }
     }, 0);
@@ -729,7 +942,7 @@ async function mountApp(): Promise<void> {
     'pointerup',
     (event) => {
       if (event.pointerType === 'mouse') {
-        inputLog?.interrupt();
+        if (interruptLog(!resync && shouldCapture())) draw();
         forwardSender?.cancelDrag();
       }
     },
@@ -739,19 +952,24 @@ async function mountApp(): Promise<void> {
     'pointermove',
     (event) => {
       if (event.pointerType === 'mouse' && event.buttons === 0) {
-        inputLog?.interrupt();
+        if (interruptLog(!resync && shouldCapture())) draw();
         forwardSender?.cancelDrag();
       }
     },
     true,
   );
-  const handlers: Record<string, () => void | Promise<unknown>> = {
+  const handlers: Record<string, (button: HTMLButtonElement) => void | Promise<unknown>> = {
     previous: () => action('previous'),
     next: () => action('next'),
     toggleForwarding,
-    retryFrame: () => {},
-    retryResync: () => {},
-    reopenDeck: () => {},
+    retryFrame,
+    retryResync: () => {
+      if (resyncIssue === 'failed') {
+        startResync();
+        draw();
+      }
+    },
+    reopenDeck,
     toggleBlackout: () => action('toggleBlackout'),
     toggleTimer: () => action('toggleTimer'),
     resetTimer: () => action('resetTimer'),
@@ -790,7 +1008,10 @@ async function mountApp(): Promise<void> {
       button.dataset.action && Object.hasOwn(handlers, button.dataset.action)
         ? handlers[button.dataset.action]
         : null;
-    if (run) void Promise.resolve().then(run).catch(fail);
+    if (run)
+      void Promise.resolve()
+        .then(() => run(button))
+        .catch(fail);
     else if (button.matches('.deck-card[data-deck-id]') && button.dataset.deckId)
       void openDeck(button.dataset.deckId).catch(fail);
     else if (button.closest('#library-categories')) library?.selectCategory(button);

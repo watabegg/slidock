@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { chromium } from 'playwright-chromium';
 import { buildNativeUi } from './build-ui.mjs';
+import { postQaCommand } from '../src/qa-command.ts';
+
 // Chromium protocol PoC. This does not attest Rust/Tauri permissions or WebKit.
 import assert from 'node:assert/strict';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
@@ -12,6 +14,7 @@ import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '@slidock/slidock/serve';
 
+const qaEnabled = process.env.NATIVE_POC_QA !== undefined;
 buildNativeUi();
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const stageRoot = resolve(repoRoot, 'apps/slive');
@@ -63,6 +66,10 @@ async function verify(remoteOrigin, protocol, metadata) {
     viewport: { width: 1200, height: 760 },
     ...(protocol === 'https' ? { ignoreHTTPSErrors: true } : {}),
   });
+  if (qaEnabled)
+    await context.addInitScript({
+      content: `if (window === top) window.__postQaCommand = ${postQaCommand};`,
+    });
   const page = await context.newPage();
   page.on('pageerror', (error) => run.diagnostics.push({ pageError: error.message }));
   const navigations = [];
@@ -231,13 +238,12 @@ async function verify(remoteOrigin, protocol, metadata) {
         reports: window.poc.reports.length,
         token: window.poc.controller.active.token,
       }));
-      await page.evaluate((remoteOrigin) => {
-        const target = window.poc.controller.active.frame.contentWindow;
-        target.postMessage({ nativeTestKey: 'Enter' }, remoteOrigin);
-        target.postMessage({ nativeTestKeyUp: 'Enter' }, remoteOrigin);
-        // Messages from this frame are FIFO: the sentinel input follows both key events.
-        target.postMessage({ nativeTestKey: 'ArrowLeft' }, remoteOrigin);
-      }, remoteOrigin);
+      const body = keyFrame.locator('body');
+      await body.evaluate((element) => {
+        element.tabIndex = -1;
+      });
+      await body.press('Enter');
+      await body.press('ArrowLeft');
       await page.waitForFunction(
         (count) => window.poc.inputs.includes('previous', count),
         before.count,
@@ -248,10 +254,31 @@ async function verify(remoteOrigin, protocol, metadata) {
         token: window.poc.controller.active.token,
       }));
       check(
-        `keydown and keyup produce one host input ${current.id}`,
+        `trusted keyboard input produces one host input per press ${current.id}`,
         JSON.stringify(after.inputs.slice(before.count)) === JSON.stringify(['next', 'previous']),
         { runtimeVersion: report.runtimeVersion, theme: report.theme },
       );
+      if (qaEnabled) {
+        await page.evaluate((remoteOrigin) => {
+          const { frame, token } = window.poc.controller.active;
+          window.__postQaCommand(frame, token, remoteOrigin, { nativeTestKey: 'Enter' });
+          window.__postQaCommand(frame, token, remoteOrigin, { nativeTestKeyUp: 'Enter' });
+          window.__postQaCommand(frame, token, remoteOrigin, { nativeTestKey: 'ArrowLeft' });
+        }, remoteOrigin);
+        await page.waitForFunction(
+          (count) => window.poc.inputs.includes('previous', count),
+          after.inputs.length,
+        );
+        check(
+          `QA handshake produces one host input per keydown ${current.id}`,
+          await page.evaluate(
+            (count) =>
+              JSON.stringify(window.poc.inputs.slice(count)) ===
+              JSON.stringify(['next', 'previous']),
+            after.inputs.length,
+          ),
+        );
+      }
       const nativeTheme = await keyFrame.evaluate(() => ({
         route: location.href,
         hostileInitializations: window.__hostileThemeInitializations || [],

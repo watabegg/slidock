@@ -140,6 +140,8 @@ def forwarding_record():
                 'same_page_catches_up_then_replays_live_click':
                     counts('resync-button') == [[5], [1, 2, 3, 4, 5]],
                 'same_page_reloads_once': len(phase_tokens.get('resync-button', [])) == 1,
+                'in_flight_input_leaves_history_dirty':
+                    len(phase_tokens.get('resync-dirty-resume', [])) == 1,
                 'clean_resume_keeps_document': phase_tokens.get('resync-no-input') == [],
                 'blackout_off_clicks_remain_local': counts('resync-blackout-off') == [[6, 7], []],
                 'resync_works_during_blackout':
@@ -225,7 +227,9 @@ if (args.config.parent / 'notes-before.md').exists() and (args.config.parent / '
         subprocess.run(['git', 'diff', '--no-index', str(args.config.parent / 'notes-before.md'), str(args.config.parent / 'notes-after.md')], stdout=diff, check=False)
 args.log.with_suffix('.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
 print(json.dumps(result, ensure_ascii=False, indent=2))
-passed = startup_ok and decorations_ok and qa is not None and qa.get('complete') is True and all(item['pass'] for item in qa.get('assertions', [])) and unchanged
+passed = (startup_ok and decorations_ok and qa is not None and qa.get('complete') is True
+          and qa.get('qaCommands', 0) > 0
+          and all(item['pass'] for item in qa.get('assertions', [])) and unchanged)
 if 'forwarding' in result:
     passed = passed and all(result['forwarding']['checks'].values())
 raise SystemExit(0 if passed else 1)

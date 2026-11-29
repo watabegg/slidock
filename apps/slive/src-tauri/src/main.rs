@@ -130,6 +130,7 @@ fn main() {
             commands::viewer_ready,
             commands::viewer_status,
             commands::viewer_retry,
+            commands::viewer_reload,
             commands::capture,
             commands::qa_audience_next,
             commands::qa_reopen_notes,
