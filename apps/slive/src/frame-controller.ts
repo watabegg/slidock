@@ -7,16 +7,28 @@ import {
   parseNativeBridgeReady,
 } from '@slidock/protocol/contracts';
 
+type BridgeReady = NonNullable<ReturnType<typeof parseNativeBridgeReady>>;
+
+interface FrameAttempt {
+  id: number;
+  deadline: number;
+  phase: NativeFrameStatus['phase'];
+}
+
 // At most two documents per viewport. Only Rust state may change their routes.
 interface NativeFrameSlot {
   frame: HTMLIFrameElement;
   deckId: string | null;
-  ready: boolean;
+  generation: number;
+  awaitingLoad: boolean;
+  readyCandidate: BridgeReady | null;
+  expiredTokens: Set<string>;
+  renderConfirmed: boolean;
   pointerProtocol: number;
-  failed: boolean;
   token: string | null;
   mount: string | null;
   desired: NativeSession | null;
+  attempt: FrameAttempt | null;
   timer: number | null;
   sendingRevision: number | null;
   sentAt: number | null;
@@ -29,10 +41,12 @@ interface Resync {
   slot: NativeFrameSlot;
   pending: PendingReplay;
   rendered: Rendered | null;
-  waiting: { id: number; revision: number; timer: number } | null;
+  waiting: { id: number; revision: number; generation: number; timer: number } | null;
 }
 
 const previewViewport = { width: 960, height: 540 };
+const renderBudgetMs = 15_000;
+const renderTimeout = 'スライドの描画確認がタイムアウトしました';
 
 // The controlled frame protocol is typed here; retain the existing runtime
 // origin, mount, token and revision checks below.
@@ -74,6 +88,9 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   declare active: NativeFrameSlot;
   declare standby: NativeFrameSlot | null;
   declare latest: NativeSession | null;
+  private readonly role: NativeFrameRole;
+  private attemptId = 0;
+  private mountId = 0;
   private capturePointer = false;
   private resyncing: Resync | null = null;
   private deferredReplay: PendingReplay | null = null;
@@ -117,9 +134,11 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       onResyncOutcome,
     };
     this.preview = frame.id === 'next-preview';
+    this.role = document.body.classList.contains('audience') ? 'audience' : 'presenter';
     this.active = this.slot(frame);
     this.standby = null;
     this.latest = null;
+    this.updateAudienceFrame(this.active);
     this.stats = {
       documentLoads: 0,
       swaps: 0,
@@ -152,20 +171,99 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     const slot: NativeFrameSlot = {
       frame,
       deckId: null,
-      ready: false,
+      generation: 0,
+      awaitingLoad: false,
+      readyCandidate: null,
+      expiredTokens: new Set(),
+      renderConfirmed: false,
       pointerProtocol: 0,
-      failed: false,
       token: null,
       mount: null,
       desired: null,
+      attempt: null,
       timer: null,
       sendingRevision: null,
       sentAt: null,
     };
-    frame.addEventListener('load', () => {
-      if (slot.ready) this.send(slot);
-    });
+    frame.addEventListener('load', () => this.loaded(slot));
     return slot;
+  }
+
+  private loaded(slot: NativeFrameSlot): void {
+    if (
+      !slot.desired ||
+      !slot.deckId ||
+      slot.attempt?.phase === 'failed' ||
+      !slot.frame.src ||
+      this.blank(slot.frame)
+    )
+      return;
+    if (this.expireAttempt(slot)) return;
+    if (slot.awaitingLoad) {
+      slot.awaitingLoad = false;
+      const ready = slot.readyCandidate;
+      slot.readyCandidate = null;
+      if (ready) this.adoptReady(slot, ready);
+      return;
+    }
+    this.invalidateDocument(slot);
+  }
+
+  private blank(frame: HTMLIFrameElement): boolean {
+    const blankUrl = /^about:blank(?:[?#]|$)/;
+    if (blankUrl.test(frame.src)) return true;
+    try {
+      return blankUrl.test(frame.contentWindow?.location.href ?? '');
+    } catch {
+      // Cross-origin viewers expose the WindowProxy but hide its document URL.
+      return false;
+    }
+  }
+
+  private invalidateDocument(slot: NativeFrameSlot): void {
+    if (this.resyncing?.slot === slot && slot.token !== null) {
+      this.discardResync();
+      return;
+    }
+    const wasConfirmed = slot.renderConfirmed;
+    this.resetDocument(slot);
+    if (this.preparation?.slot === slot) this.preparation.rendered = null;
+    if (slot === this.active) {
+      this.deferredReplay = null;
+      this.discardResync();
+    }
+    if (wasConfirmed || slot.attempt?.phase !== 'loading') this.beginAttempt(slot);
+    else this.armTimeout(slot, slot.attempt);
+    if (slot === this.active && !this.preview) this.callbacks.onInvalidated(this.role);
+  }
+
+  private resetDocument(slot: NativeFrameSlot): void {
+    this.clearTimer(slot);
+    slot.generation++;
+    if (slot.token !== null) slot.expiredTokens.add(slot.token);
+    if (slot.readyCandidate) slot.expiredTokens.add(slot.readyCandidate.documentToken);
+    slot.awaitingLoad = false;
+    slot.readyCandidate = null;
+    slot.token = null;
+    slot.pointerProtocol = 0;
+    slot.renderConfirmed = false;
+    slot.sendingRevision = null;
+    slot.sentAt = null;
+    this.updateAudienceFrame(slot);
+  }
+
+  private updateAudienceFrame(slot: NativeFrameSlot): void {
+    if (this.preview || this.role !== 'audience') return;
+    if (slot.renderConfirmed) slot.frame.classList.remove('native-frame-unconfirmed');
+    else slot.frame.classList.add('native-frame-unconfirmed');
+    if (slot === this.active) {
+      const phase = slot.renderConfirmed
+        ? 'ready'
+        : slot.attempt?.phase === 'failed'
+          ? 'failed'
+          : 'loading';
+      slot.frame.parentElement?.setAttribute('data-frame-state', phase);
+    }
   }
 
   private spare(): NativeFrameSlot {
@@ -188,9 +286,8 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     this.discardPreparation();
     if (
       this.active.deckId === state.deckId &&
-      this.latest?.revision === state.revision &&
-      this.active.ready &&
-      !this.active.failed
+      this.active.desired?.revision === state.revision &&
+      this.active.renderConfirmed
     )
       return Promise.resolve('ready');
     const slot = this.spare();
@@ -211,9 +308,6 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   private clearSlot(slot: NativeFrameSlot): void {
     this.cancel(slot);
     slot.deckId = null;
-    slot.ready = false;
-    slot.token = null;
-    slot.mount = null;
     slot.frame.removeAttribute('src');
   }
 
@@ -221,9 +315,19 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     return this.pointerSupported() && this.active.pointerProtocol >= 2;
   }
 
-  retry(): void {}
+  retry(): void {
+    if (!this.latest) return;
+    const target = this.sessionSlot(this.latest);
+    if (target?.attempt?.phase === 'failed') this.reload();
+  }
 
-  reload(): void {}
+  reload(): void {
+    if (!this.latest) return;
+    this.discardResync();
+    this.discardPreparation();
+    const target = this.sessionSlot(this.latest) ?? this.active;
+    this.navigate(target, this.latest);
+  }
 
   resync(samples: NativePointerSample[]): void {
     this.discardResync();
@@ -260,21 +364,37 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   private replayStandby(syncing: Resync): void {
     const rendered = syncing.rendered;
     if (
+      this.resyncing !== syncing ||
       syncing.waiting ||
       !rendered ||
       rendered.report.sessionRevision !== this.latest?.sessionRevision
     )
       return;
-    const id = this.sendReplayLog(syncing.slot, syncing.pending, rendered.report.page);
+    const { slot } = syncing;
+    const generation = slot.generation;
+    const id = this.sendReplayLog(slot, syncing.pending, rendered.report.page);
     syncing.waiting = {
       id,
       revision: rendered.report.sessionRevision,
-      timer: window.setTimeout(() => this.discardResync(), 5000),
+      generation,
+      timer: window.setTimeout(() => {
+        if (
+          this.resyncing === syncing &&
+          slot.generation === generation &&
+          syncing.waiting?.id === id
+        )
+          this.discardResync();
+      }, 5000),
     };
   }
 
   private replayed(syncing: Resync, id: number): void {
-    if (syncing.waiting?.id !== id) return;
+    if (
+      this.resyncing !== syncing ||
+      syncing.waiting?.id !== id ||
+      syncing.waiting.generation !== syncing.slot.generation
+    )
+      return;
     const { revision, timer } = syncing.waiting;
     window.clearTimeout(timer);
     syncing.waiting = null;
@@ -313,39 +433,48 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     ) {
       this.preparation = null;
       this.promote(prepared.slot);
+      this.emitStatus(prepared.slot);
       this.callbacks.onRendered(prepared.rendered.report, prepared.rendered.origin);
       return;
     }
     if (!prepared || prepared.state.sessionRevision <= state.sessionRevision)
       this.discardPreparation();
-    if (this.active.deckId === state.deckId && !this.active.failed) {
+    const target = this.sessionSlot(state);
+    if (target === this.active) {
       if (this.resyncing) {
         this.resyncing.slot.desired = this.latest;
         this.send(this.resyncing.slot);
-      } else if (this.standby && !this.preparation) this.cancel(this.standby);
-      this.active.desired = this.latest;
-      this.send(this.active);
-      return;
+      } else if (this.standby?.desired && !this.preparation) this.cancel(this.standby);
     }
-    this.discardResync();
-    const target = this.active.deckId ? this.spare() : this.active;
-    target.desired = this.latest;
-    if (target.deckId === state.deckId && !target.failed) {
+    if (target) {
+      const scopeChanged = target.desired?.sessionRevision !== state.sessionRevision;
+      target.desired = this.latest;
+      if (scopeChanged && !target.renderConfirmed) this.emitStatus(target);
       this.send(target);
       return;
     }
-    this.navigate(target, this.latest);
+    this.discardResync();
+    if (this.active.deckId) this.discardPreparation();
+    this.navigate(this.active.deckId ? this.spare() : this.active, this.latest);
+  }
+
+  private sessionSlot(state: NativeSession): NativeFrameSlot | undefined {
+    return [this.active, this.standby].find(
+      (slot): slot is NativeFrameSlot =>
+        !!slot &&
+        slot !== this.preparation?.slot &&
+        slot !== this.resyncing?.slot &&
+        slot.deckId === state.deckId &&
+        slot.desired?.revision === state.revision,
+    );
   }
 
   private navigate(target: NativeFrameSlot, state: NativeSession): void {
+    const invalidateActive = target === this.active && target.desired !== null;
     this.cancel(target);
     target.deckId = state.deckId;
-    target.ready = false;
-    target.pointerProtocol = 0;
-    target.failed = false;
-    target.token = null;
-    target.mount = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    target.sentAt = performance.now();
+    target.awaitingLoad = true;
+    target.mount = `${Date.now()}-${++this.mountId}-${Math.random().toString(36).slice(2)}`;
     target.desired = state;
     const query = new URLSearchParams({
       clicks: String(state.clickIndex),
@@ -357,59 +486,151 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     if (this.decks.find((deck) => deck.id === state.deckId)?.playback?.kind === 'revision-query')
       query.set('revision', state.revision);
     if (this.preview) query.set('nativePreview', 'true');
-    target.timer = window.setTimeout(
-      () => this.fail(target, 'スライドの描画確認がタイムアウトしました'),
-      15000,
-    );
     target.frame.src = `${this.origin}/${state.deckId.split('/').map(encodeURIComponent).join('/')}/${state.page}?${query}`;
+    this.beginAttempt(target);
+    if (invalidateActive && !this.preview) this.callbacks.onInvalidated(this.role);
   }
 
   cancel(slot: NativeFrameSlot): void {
-    if (slot.timer !== null) window.clearTimeout(slot.timer);
-    slot.timer = null;
+    slot.attempt = null;
+    this.resetDocument(slot);
     slot.desired = null;
-    slot.sendingRevision = null;
+    slot.mount = null;
+    if (slot === this.active) this.deferredReplay = null;
   }
 
-  fail(slot: NativeFrameSlot, message: string): void {
+  private clearTimer(slot: NativeFrameSlot): void {
     if (slot.timer !== null) window.clearTimeout(slot.timer);
     slot.timer = null;
-    slot.failed = true;
+  }
+
+  private beginAttempt(slot: NativeFrameSlot): void {
+    slot.attempt = {
+      id: ++this.attemptId,
+      deadline: performance.now() + renderBudgetMs,
+      phase: 'loading',
+    };
+    this.armTimeout(slot, slot.attempt);
+    if (!slot.renderConfirmed) this.emitStatus(slot);
+  }
+
+  private armTimeout(slot: NativeFrameSlot, attempt: FrameAttempt): void {
+    const generation = slot.generation;
+    const syncing = this.resyncing?.slot === slot ? this.resyncing : null;
+    const timer = window.setTimeout(
+      () => {
+        if (
+          slot.generation === generation &&
+          slot.attempt === attempt &&
+          slot.timer === timer &&
+          (this.resyncing?.slot === slot ? this.resyncing : null) === syncing
+        )
+          this.fail(slot, renderTimeout);
+      },
+      Math.max(0, attempt.deadline - performance.now()),
+    );
+    slot.timer = timer;
+  }
+
+  private expireAttempt(slot: NativeFrameSlot): boolean {
+    const attempt = slot.attempt;
+    if (attempt?.phase !== 'loading' || performance.now() < attempt.deadline) return false;
+    this.fail(slot, renderTimeout);
+    return true;
+  }
+
+  private emitStatus(slot: NativeFrameSlot): void {
+    const { attempt, desired } = slot;
+    if (this.preview || !attempt || !desired || this.sessionSlot(desired) !== slot) return;
+    this.callbacks.onStatus({
+      role: this.role,
+      deckId: desired.deckId,
+      revision: desired.revision,
+      sessionRevision: desired.sessionRevision,
+      attemptId: attempt.id,
+      phase: attempt.phase,
+    });
+  }
+
+  private fail(slot: NativeFrameSlot, message: string): void {
+    const attempt = slot.attempt;
+    if (!attempt || attempt.phase === 'failed') return;
+    const wasConfirmed = slot.renderConfirmed;
+    attempt.phase = 'failed';
+    this.resetDocument(slot);
     if (this.resyncing?.slot === slot) {
       this.discardResync();
       return;
     }
     if (this.preparation?.slot === slot) {
+      this.preparation.rendered = null;
       if (!this.preparation.settled) {
         this.preparation.settled = true;
         this.preparation.finish('failed');
       }
       return;
     }
+    if (slot === this.active) {
+      this.deferredReplay = null;
+      this.discardResync();
+      if (wasConfirmed && !this.preview) this.callbacks.onInvalidated(this.role);
+    }
+    this.emitStatus(slot);
     this.callbacks.onError(message);
   }
 
-  send(slot: NativeFrameSlot): void {
+  private send(slot: NativeFrameSlot): void {
     if (
-      slot.ready &&
-      slot.desired &&
-      !slot.failed &&
-      !(this.preparation?.slot === slot && this.preparation.settled)
-    ) {
-      if (slot.sendingRevision !== slot.desired.sessionRevision) {
-        if (slot.timer !== null) window.clearTimeout(slot.timer);
-        slot.timer = window.setTimeout(
-          () => this.fail(slot, 'スライドの描画確認がタイムアウトしました'),
-          15000,
-        );
-        slot.sendingRevision = slot.desired.sessionRevision;
-        if (slot === this.active && slot.ready) slot.sentAt = performance.now();
-      }
-      slot.frame.contentWindow!.postMessage(
-        { nativeState: slot.desired },
-        this.origin.startsWith('http') ? this.origin : '*',
-      );
+      slot.token === null ||
+      !slot.desired ||
+      slot.attempt?.phase === 'failed' ||
+      this.expireAttempt(slot)
+    )
+      return;
+    if (slot.sendingRevision !== slot.desired.sessionRevision) {
+      if (slot.attempt?.phase !== 'loading') this.beginAttempt(slot);
+      slot.sendingRevision = slot.desired.sessionRevision;
+      slot.sentAt = performance.now();
     }
+    slot.frame.contentWindow?.postMessage(
+      { nativeState: slot.desired },
+      this.origin.startsWith('http') ? this.origin : '*',
+    );
+  }
+
+  private adoptReady(slot: NativeFrameSlot, ready: BridgeReady): void {
+    if (this.resyncing?.slot === slot && (ready.pointerProtocol ?? 0) < 2) {
+      this.discardResync();
+      return;
+    }
+    slot.token = ready.documentToken;
+    slot.pointerProtocol = ready.pointerProtocol ?? 0;
+    this.stats.documentLoads++;
+    this.stats.documentTokens.push(slot.token);
+    this.send(slot);
+  }
+
+  private bridgeReady(slot: NativeFrameSlot, ready: BridgeReady): void {
+    if (
+      ready.deckId !== slot.deckId ||
+      ready.mount !== slot.mount ||
+      slot.expiredTokens.has(ready.documentToken) ||
+      ready.documentToken === slot.token ||
+      ready.documentToken === slot.readyCandidate?.documentToken
+    )
+      return;
+    if (slot.token !== null || slot.readyCandidate) {
+      // The WindowProxy can deliver a new document's ready before its load.
+      this.invalidateDocument(slot);
+      if (!slot.desired) return;
+      slot.awaitingLoad = true;
+    }
+    if (ready.protocolVersion !== 1) {
+      this.fail(slot, 'Web側のNative連携プロトコルが対応していません');
+      return;
+    }
+    if (slot.awaitingLoad) slot.readyCandidate = ready;
+    else this.adoptReady(slot, ready);
   }
 
   message(event: MessageEvent<unknown>): boolean {
@@ -430,51 +651,32 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     const data = event.data;
     const ready = parseNativeBridgeReady(data.nativeBridgeReady);
     if (Object.hasOwn(data, 'nativeBridgeReady') && !ready) return true;
+    if (data.nativeDiagnostic) this.callbacks.onDiagnostic(data.nativeDiagnostic, event.origin);
+    if (!slot.desired || slot.attempt?.phase === 'failed' || this.expireAttempt(slot)) return true;
+    if (ready) {
+      this.bridgeReady(slot, ready);
+      return true;
+    }
     const prepared = this.preparation?.slot === slot ? this.preparation : null;
     const syncing = this.resyncing?.slot === slot ? this.resyncing : null;
     const expected = prepared?.state ?? this.latest;
-    if (ready && slot.mount !== null && !slot.failed) {
-      if (ready.deckId !== slot.deckId || ready.mount !== slot.mount) return true;
-      if (ready.protocolVersion !== 1) {
-        this.fail(slot, 'Web側のNative連携プロトコルが対応していません');
-        return true;
-      }
-      if (syncing && (ready.pointerProtocol ?? 0) < 2) {
-        this.discardResync();
-        return true;
-      }
-      if (slot.token !== ready.documentToken) {
-        if (slot === this.active) this.deferredReplay = null;
-        if (syncing && slot.token !== null) {
-          this.discardResync();
-          return true;
-        }
-        this.stats.documentLoads++;
-        this.stats.documentTokens.push(ready.documentToken);
-      }
-      slot.ready = true;
-      slot.pointerProtocol = ready.pointerProtocol ?? 0;
-      slot.token = ready.documentToken;
-      this.send(slot);
-      if (slot === this.active) this.syncPointerCapture(slot, this.capturePointer);
-    }
-    if (data.nativeDiagnostic) this.callbacks.onDiagnostic(data.nativeDiagnostic, event.origin);
+    const token = slot.token ?? slot.readyCandidate?.documentToken;
     if (
       data.nativeFailure &&
-      slot.desired &&
       slot.desired.sessionRevision === expected?.sessionRevision &&
-      ((slot.token !== null && data.nativeFailure.documentToken === slot.token) ||
-        (slot.mount !== null && data.nativeFailure.mount === slot.mount))
+      !slot.expiredTokens.has(data.nativeFailure.documentToken) &&
+      (token !== undefined
+        ? data.nativeFailure.documentToken === token
+        : slot.mount !== null && data.nativeFailure.mount === slot.mount)
     ) {
       this.fail(slot, data.nativeFailure.message);
+      return true;
     }
     if (
       (data.nativeInput || data.nativeEscape) &&
       data.documentToken === slot.token &&
       slot === this.active &&
-      !this.preview &&
-      slot.ready &&
-      slot.deckId === this.latest?.deckId
+      this.activeDocumentReady()
     ) {
       if (data.nativeEscape) this.callbacks.onEscape();
       else if (data.nativeInput) this.callbacks.onInput(data.nativeInput);
@@ -494,9 +696,8 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       const report = data.nativeRendered;
       const desired = slot.desired;
       if (
-        !desired ||
-        slot.failed ||
-        prepared?.settled ||
+        slot.token === null ||
+        slot.sentAt === null ||
         report.documentToken !== slot.token ||
         !report.loaded ||
         report.deckId !== desired.deckId ||
@@ -520,16 +721,22 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
         }
         if (reportedRevision !== desired.revision) return true;
       }
-      if (slot.timer !== null) window.clearTimeout(slot.timer);
-      slot.timer = null;
+      const newlyConfirmed = !slot.renderConfirmed;
+      const wasLoading = slot.attempt?.phase === 'loading';
+      this.clearTimer(slot);
+      if (slot.attempt) slot.attempt.phase = 'ready';
+      slot.renderConfirmed = true;
+      this.updateAudienceFrame(slot);
       this.stats.acknowledgements++;
-      report.nativeReadyLatencyMs = performance.now() - slot.sentAt!;
+      report.nativeReadyLatencyMs = performance.now() - slot.sentAt;
       this.stats.readyLatenciesMs.push(report.nativeReadyLatencyMs);
       if (this.stats.readyLatenciesMs.length > 100) this.stats.readyLatenciesMs.shift();
       if (prepared) {
         prepared.rendered = { report, origin: event.origin };
-        prepared.settled = true;
-        prepared.finish('ready');
+        if (!prepared.settled) {
+          prepared.settled = true;
+          prepared.finish('ready');
+        }
         return true;
       }
       if (syncing) {
@@ -538,21 +745,25 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
         return true;
       }
       if (slot === this.standby) this.promote(slot);
+      else if (newlyConfirmed) this.syncPointerCapture(slot, this.capturePointer);
+      if (wasLoading) this.emitStatus(slot);
       this.replayDeferred(report.page);
       this.callbacks.onRendered(report, event.origin);
     }
     return true;
   }
 
-  pointerSupported(): boolean {
-    const slot = this.active;
+  private activeDocumentReady(): boolean {
     return (
       !this.preview &&
-      slot.ready &&
-      !slot.failed &&
-      slot.pointerProtocol >= 1 &&
-      slot.deckId === this.latest?.deckId
+      this.active.renderConfirmed &&
+      this.active.deckId === this.latest?.deckId &&
+      this.active.desired?.revision === this.latest?.revision
     );
+  }
+
+  pointerSupported(): boolean {
+    return this.activeDocumentReady() && this.active.pointerProtocol >= 1;
   }
 
   private postPointer(slot: NativeFrameSlot, data: object): void {
@@ -560,7 +771,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   }
 
   private syncPointerCapture(slot: NativeFrameSlot, enabled: boolean): void {
-    if (!this.preview && slot.ready && slot.pointerProtocol >= 1)
+    if (!this.preview && slot.renderConfirmed && slot.pointerProtocol >= 1)
       this.postPointer(slot, { nativePointerCapture: enabled });
   }
 
@@ -579,6 +790,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
 
   private promote(slot: NativeFrameSlot): void {
     this.deferredReplay = null;
+    slot.generation++;
     const old = this.active;
     const focused = document.activeElement === old.frame;
     const id = old.frame.id;
@@ -593,6 +805,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     this.syncPointerCapture(old, false);
     this.active = slot;
     this.standby = old;
+    this.updateAudienceFrame(slot);
     this.syncPointerCapture(slot, this.capturePointer);
     this.stats.swaps++;
     this.cancel(old);

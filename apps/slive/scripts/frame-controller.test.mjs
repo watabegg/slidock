@@ -24,16 +24,22 @@ class FakeFrame {
     this.messages = [];
     this.children = [];
     this.attrs = new Map();
+    this.parentElement = { setAttribute: (name, value) => this.attrs.set(name, value) };
     this.classes = new Set();
     this.classList = {
       add: (value) => this.classes.add(value),
       remove: (value) => this.classes.delete(value),
     };
-    this.contentWindow = { postMessage: (...message) => this.messages.push(message) };
+    this.contentWindow = {
+      location: { href: 'https://slides.example.test' },
+      postMessage: (...message) => this.messages.push(message),
+    };
   }
 
   cloneNode() {
-    return new FakeFrame(this.id);
+    const clone = new FakeFrame(this.id);
+    clone.parentElement = this.parentElement;
+    return clone;
   }
 
   removeAttribute(name) {
@@ -59,15 +65,16 @@ class FakeFrame {
   }
 }
 
-function createController({ decks = [] } = {}) {
+function createController({ decks = [], role = 'presenter' } = {}) {
   const timers = new Map();
   const timerIds = new Set();
   let nextTimerId = 0;
+  let now = 12;
   const window = {
     setTimeout(callback, delay) {
       const id = ++nextTimerId;
       timerIds.add(id);
-      timers.set(id, { callback, delay });
+      timers.set(id, { callback, delay, deadline: now + delay });
       return id;
     },
     clearTimeout(id) {
@@ -78,9 +85,9 @@ function createController({ decks = [] } = {}) {
   const context = vm.createContext({
     URL,
     URLSearchParams,
-    document: { activeElement: null },
+    document: { activeElement: null, body: { classList: { contains: (name) => name === role } } },
     location: { origin: 'tauri://localhost' },
-    performance: { now: () => 12 },
+    performance: { now: () => now },
     window,
   });
   vm.runInContext(compiled.outputFiles[0].text, context);
@@ -89,7 +96,7 @@ function createController({ decks = [] } = {}) {
     origin: 'https://slides.example.test',
     decks,
   });
-  return { controller, frame, timerIds, timers };
+  return { controller, frame, timerIds, timers, advance: (ms) => (now += ms) };
 }
 
 const state = (overrides = {}) => ({
@@ -151,8 +158,14 @@ test('revision-query frames pin the content URL, retain native flags, and reject
     },
   };
   assert.equal(controller.message(readyEvent), true);
+  assert.equal(frame.messages.length, 0, 'the initial ready waits for load');
   const timer = controller.active.timer;
   assert.equal(timerIds.has(timer), true);
+  frame.contentWindow.location.href = 'about:blank';
+  frame.dispatch('load');
+  assert.equal(frame.messages.length, 0);
+  frame.contentWindow.location.href = frame.src;
+  frame.dispatch('load');
 
   const mismatched = reportFor({
     url: 'https://slides.example.test/course/topic-one/1?revision=revision-B',
@@ -162,8 +175,7 @@ test('revision-query frames pin the content URL, retain native flags, and reject
   assert.equal(controller.active.timer, timer);
   assert.equal(timerIds.has(timer), true);
 
-  frame.dispatch('load');
-  assert.equal(frame.messages.length, 2, 'a repeated load resends state without changing src');
+  assert.equal(frame.messages.length, 1);
   assert.equal(new URL(frame.src).searchParams.get('revision'), 'revision-A');
 
   const accepted = reportFor();
@@ -196,6 +208,7 @@ test('v1 frames keep their original URL and do not require a revision query in a
     },
   };
   controller.message(event);
+  frame.dispatch('load');
   controller.message({
     ...event,
     data: {
@@ -219,6 +232,7 @@ test('Escape is accepted only from the active authenticated slide, never preview
   };
   controller.message(event);
   assert.equal(escapes, 0, 'not ready');
+  frame.dispatch('load');
   controller.message({
     ...event,
     data: {
@@ -233,7 +247,9 @@ test('Escape is accepted only from the active authenticated slide, never preview
   controller.message({ ...event, origin: 'https://untrusted.example' });
   controller.message({ ...event, source: {} });
   controller.message({ ...event, data: { nativeEscape: true, documentToken: 'stale' } });
+  controller.message(event);
   assert.equal(escapes, 0);
+  controller.message({ ...event, data: { nativeRendered: reportFor() } });
   controller.message(event);
   assert.equal(escapes, 1);
   controller.preview = true;
@@ -269,6 +285,7 @@ test('prepare keeps the active frame and promotes a validated candidate only on 
   assert.equal(spare.classes.has('native-standby'), true);
   const ready = readyEvent(spare, candidate, 'candidate-token');
   controller.message(ready);
+  spare.dispatch('load');
   const report = reportFor({
     deckId: candidate.deckId,
     sessionRevision: 2,
@@ -350,12 +367,18 @@ test('pointer capture and replay are limited to the authenticated active main fr
   controller.replayPointer(pointerSample);
   assert.equal(frame.messages.length, 0);
   controller.message(readyEvent(frame, initial, 'old'));
+  frame.dispatch('load');
+  controller.message(renderedMessage(readyEvent(frame, initial, 'old'), initial));
   assert.equal(controller.pointerSupported(), false, 'pre-forwarding bridge stays playable');
   const data = { nativePointer: pointerSample, documentToken: 'old' };
   const original = { source: frame.contentWindow, origin: 'https://slides.example.test', data };
   controller.message(original);
   assert.equal(accepted.length, 0);
-  controller.message(pointerReady(frame, initial, 'first'));
+  const first = pointerReady(frame, initial, 'first');
+  controller.message(first);
+  assert.equal(controller.pointerSupported(), false);
+  frame.dispatch('load');
+  controller.message(renderedMessage(first, initial));
   assert.equal(controller.pointerSupported(), true);
   assert.equal(frame.messages.at(-1)[0].nativePointerCapture, true);
   controller.message(original);
@@ -382,6 +405,7 @@ test('pointer capture and replay are limited to the authenticated active main fr
   const spare = controller.standby.frame;
   const ready = pointerReady(spare, candidate, 'second');
   controller.message(ready);
+  spare.dispatch('load');
   controller.message({ ...ready, data: { ...data, documentToken: 'second' } });
   assert.equal(accepted.length, 1, 'standby never forwards');
   assert.equal(
@@ -413,6 +437,7 @@ test('invalid pointer capabilities leave the main frame playable with forwarding
   controller.callbacks.onRendered = (report) => rendered.push(report);
   controller.update(initial);
   const ready = pointerReady(frame, initial, 'first', '2');
+  frame.dispatch('load');
   controller.message(ready);
   controller.setPointerCapture(true);
   controller.message(renderedMessage(ready, initial));
@@ -435,6 +460,7 @@ function resyncFixture() {
   controller.callbacks.onRendered = (report) => rendered.push(report);
   controller.update(initial);
   const ready = pointerReady(frame, initial, 'old', 2);
+  frame.dispatch('load');
   controller.message(ready);
   controller.message(renderedMessage(ready, initial));
   rendered.length = 0;
@@ -446,6 +472,7 @@ function renderedMessage(ready, current) {
     ...ready,
     data: {
       nativeRendered: reportFor({
+        deckId: current.deckId,
         page: current.page,
         clickIndex: current.clickIndex,
         sessionRevision: current.sessionRevision,
@@ -472,6 +499,7 @@ test('standby replay waits for its own acknowledgement and keeps page history ah
   controller.resync([historical, other]);
   const spare = controller.standby.frame;
   const ready = pointerReady(spare, initial, 'fresh', 2);
+  spare.dispatch('load');
   controller.message(ready);
   controller.replayPointer(live);
   controller.message(renderedMessage(ready, initial));
@@ -517,6 +545,7 @@ for (const reason of ['turning forwarding OFF', 'turning resync OFF', 'leaving b
     assert.equal(await sender.resync([pointerSample], initial), 'sent');
     const spare = controller.standby.frame;
     const ready = pointerReady(spare, initial, 'fresh', 2);
+    spare.dispatch('load');
     controller.message(ready);
     controller.message(renderedMessage(ready, initial));
     const { id } = batch(spare);
@@ -555,6 +584,7 @@ test('an acknowledgement from a previous page cannot promote the standby frame',
   controller.resync([pointerSample, other]);
   const spare = controller.standby.frame;
   const ready = pointerReady(spare, initial, 'fresh', 2);
+  spare.dispatch('load');
   controller.message(ready);
   controller.message(renderedMessage(ready, initial));
   const first = batch(spare);
@@ -584,6 +614,7 @@ for (const reason of [
     controller.resync([]);
     const spare = controller.standby.frame;
     const ready = pointerReady(spare, initial, 'fresh', reason === 'older bridge' ? 1 : 2);
+    spare.dispatch('load');
     if (reason !== 'load timeout') controller.message(ready);
     if (reason === 'replay timeout') controller.message(renderedMessage(ready, initial));
     if (reason === 'load timeout' || reason === 'replay timeout') {
@@ -615,9 +646,348 @@ test('a protocol 1 active bridge still forwards but never starts a resync', () =
   const { controller, frame } = createController();
   const initial = state();
   controller.update(initial);
-  controller.message(pointerReady(frame, initial, 'old'));
+  const ready = pointerReady(frame, initial, 'old');
+  frame.dispatch('load');
+  controller.message(ready);
+  controller.message(renderedMessage(ready, initial));
   assert.equal(controller.pointerSupported(), true);
   assert.equal(controller.resyncSupported(), false);
   controller.resync([pointerSample]);
   assert.equal(controller.standby, null);
 });
+
+function observeLifecycle(controller) {
+  const statuses = [];
+  const invalidations = [];
+  controller.callbacks.onStatus = (status) => statuses.push({ ...status });
+  controller.callbacks.onInvalidated = (role) => invalidations.push(role);
+  return { statuses, invalidations };
+}
+
+for (const order of ['load-first', 'ready-first']) {
+  test(`same-revision reload handles ${order} and gates operations until rendered`, () => {
+    const { controller, frame } = createController({ role: 'audience' });
+    const { statuses, invalidations } = observeLifecycle(controller);
+    const initial = state({ blackout: true });
+    const operations = [];
+    controller.callbacks.onInput = (input) => operations.push(input);
+    controller.callbacks.onPointer = (pointer) => operations.push(pointer);
+    controller.update(initial);
+    const old = pointerReady(frame, initial, 'old', 2);
+    frame.dispatch('load');
+    controller.message(old);
+    controller.message(renderedMessage(old, initial));
+    assert.equal(frame.classes.has('native-frame-unconfirmed'), false);
+    assert.equal(frame.attrs.get('data-frame-state'), 'ready');
+    const oldGeneration = controller.active.generation;
+    const fresh = pointerReady(frame, initial, 'fresh', 2);
+    const oldMount = new URL(frame.src).searchParams.get('nativeMount');
+    const count = frame.messages.length;
+
+    if (order === 'load-first') frame.dispatch('load');
+    else controller.message(fresh);
+    const recoveringGeneration = controller.active.generation;
+    assert.ok(recoveringGeneration > oldGeneration);
+    assert.equal(controller.pointerSupported(), false);
+    assert.equal(frame.classes.has('native-frame-unconfirmed'), true);
+    assert.equal(frame.attrs.get('data-frame-state'), 'loading');
+    assert.equal(frame.messages.length, count);
+    assert.deepEqual(invalidations, ['audience']);
+    controller.message(old);
+    controller.message(renderedMessage(old, initial));
+    controller.message({ ...old, data: { nativeInput: 'next', documentToken: 'old' } });
+    controller.message({
+      ...old,
+      data: { nativePointer: pointerSample, documentToken: 'old' },
+    });
+    assert.deepEqual(operations, []);
+    assert.equal(controller.stats.acknowledgements, 1);
+
+    if (order === 'load-first') controller.message(fresh);
+    else frame.dispatch('load');
+    assert.equal(controller.active.generation, recoveringGeneration);
+    assert.equal(frame.messages.length, count + 1);
+    controller.message(fresh);
+    assert.equal(frame.messages.length, count + 1);
+    controller.replayPointer(pointerSample);
+    controller.message({
+      ...fresh,
+      data: { nativePointer: pointerSample, documentToken: 'fresh' },
+    });
+    assert.deepEqual(operations, []);
+    assert.equal(frame.messages.length, count + 1);
+
+    controller.message(renderedMessage(fresh, initial));
+    assert.equal(frame.classes.has('native-frame-unconfirmed'), false);
+    assert.equal(controller.pointerSupported(), true);
+    assert.equal(controller.latest.blackout, true);
+    assert.equal(new URL(frame.src).searchParams.get('nativeMount'), oldMount);
+    assert.deepEqual(
+      statuses.map(({ phase }) => phase),
+      ['loading', 'ready', 'loading', 'ready'],
+    );
+    assert.equal(statuses[2].attemptId, statuses[3].attemptId);
+    assert.ok(statuses[2].attemptId > statuses[0].attemptId);
+  });
+}
+
+for (const hasReady of [false, true]) {
+  test(`reload expires at 15 seconds with ${hasReady ? 'ready only' : 'no ready'} and retries explicitly`, () => {
+    const { controller, frame, timers, advance } = createController({
+      decks: [playbackDeck],
+      role: 'audience',
+    });
+    const { statuses } = observeLifecycle(controller);
+    const initial = state();
+    controller.update(initial);
+    frame.dispatch('load');
+    const old = pointerReady(frame, initial, 'old');
+    controller.message(old);
+    controller.message(renderedMessage(old, initial));
+
+    const updated = state({ sessionRevision: 2 });
+    controller.update(updated);
+    const updateTimer = timers.get(controller.active.timer);
+    advance(6_000);
+    frame.dispatch('load');
+    const initialTimer = timers.get(controller.active.timer);
+    assert.equal(initialTimer.deadline - updateTimer.deadline, 6_000);
+    updateTimer.callback();
+    assert.equal(statuses.at(-1).phase, 'loading');
+    advance(8_000);
+    frame.dispatch('load');
+    const currentTimer = timers.get(controller.active.timer);
+    assert.equal(currentTimer.delay, 7_000);
+    assert.equal(currentTimer.deadline, initialTimer.deadline);
+    initialTimer.callback();
+    assert.equal(statuses.at(-1).phase, 'loading');
+    const fresh = pointerReady(frame, updated, 'fresh');
+    if (hasReady) controller.message(fresh);
+    advance(6_999);
+    const latest = state({ page: 2, clickIndex: 1, sessionRevision: 3, blackout: true });
+    controller.update(latest);
+    if (hasReady) controller.message(fresh);
+    assert.equal(timers.get(controller.active.timer), currentTimer);
+    advance(1);
+    const failedSrc = frame.src;
+    if (hasReady) controller.message(renderedMessage(fresh, latest));
+    else currentTimer.callback();
+    const failed = statuses.at(-1);
+    assert.equal(failed.phase, 'failed');
+    assert.equal(failed.sessionRevision, latest.sessionRevision);
+    assert.equal(frame.classes.has('native-frame-unconfirmed'), true);
+    assert.equal(frame.attrs.get('data-frame-state'), 'failed');
+    assert.equal(controller.stats.acknowledgements, 1);
+    controller.update(latest);
+    frame.dispatch('load');
+    controller.message(fresh);
+    assert.equal(frame.src, failedSrc, 'failure does not start another navigation');
+    assert.equal(statuses.at(-1), failed);
+
+    controller.retry();
+    const retryUrl = new URL(frame.src);
+    assert.notEqual(
+      retryUrl.searchParams.get('nativeMount'),
+      new URL(failedSrc).searchParams.get('nativeMount'),
+    );
+    assert.equal(retryUrl.pathname, '/course/topic-one/2');
+    assert.equal(retryUrl.searchParams.get('clicks'), '1');
+    assert.equal(retryUrl.searchParams.get('revision'), 'revision-A');
+    assert.equal(controller.latest.blackout, true);
+    assert.equal(statuses.at(-1).phase, 'loading');
+    assert.equal(frame.attrs.get('data-frame-state'), 'loading');
+    assert.ok(statuses.at(-1).attemptId > failed.attemptId);
+    currentTimer.callback();
+    controller.message(fresh);
+    frame.dispatch('load');
+    const retried = pointerReady(frame, latest, 'retried');
+    controller.message(retried);
+    controller.message(renderedMessage(retried, latest));
+    assert.equal(statuses.at(-1).phase, 'ready');
+    assert.equal(frame.classes.has('native-frame-unconfirmed'), false);
+  });
+}
+
+test('a new ready without load retires the old document and keeps the attempt bounded', () => {
+  const { controller, frame, initial, timers, rendered } = resyncFixture();
+  const { statuses, invalidations } = observeLifecycle(controller);
+  const fresh = pointerReady(frame, initial, 'fresh', 2);
+  const count = frame.messages.length;
+  controller.message(fresh);
+  controller.message(renderedMessage(fresh, initial));
+  assert.equal(controller.pointerSupported(), false);
+  assert.equal(frame.messages.length, count);
+  assert.deepEqual(rendered, []);
+  assert.deepEqual(invalidations, ['presenter']);
+  timers.get(controller.active.timer).callback();
+  assert.deepEqual(
+    statuses.map(({ phase }) => phase),
+    ['loading', 'failed'],
+  );
+});
+
+function failFrom(controller, frame, documentToken, mount) {
+  controller.message({
+    source: frame.contentWindow,
+    origin: 'https://slides.example.test',
+    data: { nativeFailure: { documentToken, mount, message: 'fixture failure' } },
+  });
+}
+
+test('failure matches the current token even when the mount is null or different', () => {
+  for (const suppliedMount of ['current', null, 'different']) {
+    const { controller, frame, initial } = resyncFixture();
+    const { statuses } = observeLifecycle(controller);
+    const mount = new URL(frame.src).searchParams.get('nativeMount');
+    failFrom(controller, frame, 'unrelated', mount);
+    assert.equal(controller.pointerSupported(), true);
+    assert.deepEqual(statuses, []);
+    failFrom(controller, frame, 'old', suppliedMount === 'current' ? mount : suppliedMount);
+    assert.equal(controller.pointerSupported(), false);
+    assert.equal(statuses.at(-1).phase, 'failed');
+    assert.equal(controller.latest.sessionRevision, initial.sessionRevision);
+  }
+});
+
+test('startup failure falls back to matching mount only before ready and rejects retired tokens', () => {
+  const { controller, frame, initial } = resyncFixture();
+  const { statuses } = observeLifecycle(controller);
+  const mount = new URL(frame.src).searchParams.get('nativeMount');
+  frame.dispatch('load');
+  failFrom(controller, frame, 'old', mount);
+  failFrom(controller, frame, 'pending-document', 'different');
+  assert.equal(statuses.at(-1).phase, 'loading');
+  const fresh = pointerReady(frame, initial, 'fresh');
+  controller.message(fresh);
+  controller.message(renderedMessage(fresh, initial));
+  controller.message(pointerReady(frame, initial, 'candidate'));
+  failFrom(controller, frame, 'old', mount);
+  failFrom(controller, frame, 'fresh', mount);
+  failFrom(controller, frame, 'unrelated', mount);
+  assert.equal(statuses.at(-1).phase, 'loading');
+  failFrom(controller, frame, 'candidate', null);
+  assert.equal(statuses.at(-1).phase, 'failed');
+  controller.retry();
+  const retryMount = new URL(frame.src).searchParams.get('nativeMount');
+  failFrom(controller, frame, 'old', retryMount);
+  failFrom(controller, frame, 'startup-error', mount);
+  assert.equal(statuses.at(-1).phase, 'loading');
+  failFrom(controller, frame, 'startup-error', retryMount);
+  assert.equal(statuses.at(-1).phase, 'failed');
+});
+
+test('blank and cancelled loads leave the current document and timer untouched', async () => {
+  const { controller, frame, initial, timers } = resyncFixture();
+  const { statuses, invalidations } = observeLifecycle(controller);
+  const src = frame.src;
+  const generation = controller.active.generation;
+  frame.removeAttribute('src');
+  frame.dispatch('load');
+  frame.src = 'about:blank';
+  frame.dispatch('load');
+  frame.src = src;
+  frame.contentWindow.location.href = 'about:blank';
+  frame.dispatch('load');
+  assert.equal(controller.active.generation, generation);
+  assert.equal(controller.pointerSupported(), true);
+
+  const preparation = controller.prepare(state({ deckId: 'other', sessionRevision: 2 }));
+  const oldTimer = timers.get(controller.standby.timer);
+  controller.discardPreparation();
+  assert.equal(await preparation, 'cancelled');
+  controller.standby.frame.dispatch('load');
+  oldTimer.callback();
+  assert.equal(timers.size, 0);
+  assert.deepEqual(statuses, []);
+  assert.deepEqual(invalidations, []);
+  assert.equal(controller.active.desired.sessionRevision, initial.sessionRevision);
+});
+
+test('a load after preparation rendered invalidates the candidate before commit', async () => {
+  const { controller, frame } = resyncFixture();
+  const candidate = state({ deckId: 'other', sessionRevision: 2 });
+  const preparing = controller.prepare(candidate);
+  const spare = controller.standby.frame;
+  spare.dispatch('load');
+  const ready = pointerReady(spare, candidate, 'prepared');
+  controller.message(ready);
+  controller.message(renderedMessage(ready, candidate));
+  assert.equal(await preparing, 'ready');
+  spare.dispatch('load');
+  const oldMount = new URL(spare.src).searchParams.get('nativeMount');
+  controller.update(candidate);
+  assert.equal(controller.active.frame, frame);
+  assert.notEqual(new URL(spare.src).searchParams.get('nativeMount'), oldMount);
+});
+
+test('a failed normal standby holds its attempt until explicitly retried', () => {
+  const { controller, frame, timers } = resyncFixture();
+  const { statuses } = observeLifecycle(controller);
+  const newDeck = state({ deckId: 'other', sessionRevision: 2 });
+  controller.update(newDeck);
+  const spare = controller.standby.frame;
+  spare.dispatch('load');
+  const oldSrc = spare.src;
+  timers.get(controller.standby.timer).callback();
+  assert.equal(controller.active.frame, frame);
+  const failed = statuses.at(-1);
+  assert.equal(failed.phase, 'failed');
+
+  const latest = { ...newDeck, page: 2, sessionRevision: 3 };
+  controller.update(latest);
+  assert.equal(spare.src, oldSrc);
+  assert.equal(statuses.at(-1).phase, 'failed');
+  assert.equal(statuses.at(-1).sessionRevision, 3);
+  assert.equal(statuses.at(-1).attemptId, failed.attemptId);
+  controller.retry();
+  assert.notEqual(spare.src, oldSrc);
+  const retry = pointerReady(spare, latest, 'retry');
+  controller.message(retry);
+  spare.dispatch('load');
+  controller.message(renderedMessage(retry, latest));
+  assert.equal(controller.active.frame, spare);
+  assert.equal(statuses.at(-1).phase, 'ready');
+  assert.equal(statuses.at(-1).attemptId, failed.attemptId + 1);
+});
+
+for (const delayed of ['navigation timeout', 'replay timeout']) {
+  test(`discarded ${delayed} and replay cannot affect a replacement resync or its promotion`, () => {
+    const { controller, frame, initial, timers, rendered } = resyncFixture();
+    controller.resync([pointerSample]);
+    const spare = controller.standby.frame;
+    const ready = pointerReady(spare, initial, 'discarded', 2);
+    const oldLoad = timers.get(controller.standby.timer);
+    let oldReplay;
+    if (delayed === 'replay timeout') {
+      spare.dispatch('load');
+      controller.message(ready);
+      controller.message(renderedMessage(ready, initial));
+      oldReplay = batch(spare);
+    }
+    const oldTimeout = oldReplay ? [...timers.values()][0] : oldLoad;
+    controller.discardResync();
+    controller.resync([pointerSample]);
+    const newLoad = timers.get(controller.standby.timer);
+    oldTimeout.callback();
+    if (oldReplay) acknowledge(controller, ready, oldReplay.id, 'discarded');
+    assert.equal(timers.get(controller.standby.timer), newLoad);
+    spare.dispatch('load');
+    const replacement = pointerReady(spare, initial, 'replacement', 2);
+    controller.message(replacement);
+    controller.message(renderedMessage(replacement, initial));
+    const newReplay = batch(spare);
+    const currentTimeout = [...timers.values()][0];
+    oldTimeout.callback();
+    if (oldReplay) acknowledge(controller, ready, oldReplay.id, 'discarded');
+    assert.equal(controller.active.frame, frame);
+    acknowledge(controller, replacement, newReplay.id, 'replacement');
+    assert.equal(controller.active.frame, spare);
+    newLoad.callback();
+    currentTimeout.callback();
+    assert.deepEqual(
+      rendered.map(({ documentToken }) => documentToken),
+      ['replacement'],
+    );
+    assert.equal(controller.pointerSupported(), true);
+  });
+}
