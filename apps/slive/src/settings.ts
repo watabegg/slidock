@@ -27,6 +27,8 @@ export async function mountAppearance(): Promise<{ apply: (theme: NativeTheme) =
 export function mountSettings(options: {
   leave: (connect: () => Promise<void>) => void;
   applyTheme: (theme: NativeTheme) => void;
+  /** 失敗時は reject。UI はチェックを戻して文言を出す */
+  setResync: (enabled: boolean) => Promise<void>;
 }): { open: () => boolean } {
   const invoke = window.__TAURI__.core.invoke;
   const dialog = document.getElementById('settings-dialog') as HTMLDialogElement;

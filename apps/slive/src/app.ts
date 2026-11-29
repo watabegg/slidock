@@ -537,6 +537,8 @@ async function mountApp(): Promise<void> {
     settings = mountSettings({
       leave: (connect) => requestLeave('connect', connect),
       applyTheme: appearance.apply,
+      // TODO(resync logic lane): keep state, record/clear the log, draw()
+      setResync: (enabled) => invoke('settings_resync', { enabled }),
     });
     library = mountLibrary({
       origin: viewerOrigin,

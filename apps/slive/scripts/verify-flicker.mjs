@@ -162,7 +162,13 @@ async function mockInvoke(role, command, args) {
         sourceOrigin: null,
       };
     case 'settings_get':
-      return { theme: 'light', connection: 'local', url: '', localAvailable: true };
+      return {
+        theme: 'light',
+        connection: 'local',
+        url: '',
+        localAvailable: true,
+        resyncOnResume: false,
+      };
     case 'presenter_window_get':
       return { platform: 'linux', fullscreen: false, maximized: false, edgeResize: true };
     case 'presenter_window_start_resize':

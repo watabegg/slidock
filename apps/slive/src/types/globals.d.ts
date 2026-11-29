@@ -94,6 +94,7 @@ declare global {
   interface NativeCommandMap {
     settings_get: { args: undefined; result: NativePreferences };
     settings_theme: { args: { theme: NativeTheme }; result: void };
+    settings_resync: { args: { enabled: boolean }; result: void };
     settings_connect: { args: { connection: 'local' | 'web'; url: string }; result: void };
     settings_restart: { args: undefined; result: void };
     catalog_page: { args: { cursor: string | null }; result: string };
