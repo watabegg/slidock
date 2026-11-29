@@ -6,10 +6,12 @@ import {
   displayLabel,
   draftMessage,
   forwardMessages,
+  frameMessages,
   leaveMessages,
   noteErrorMessage,
   noteMessages,
   requestText,
+  resyncMessages,
   slideshowChipText,
   slideshowErrorText,
   slideshowMessages,
@@ -380,6 +382,25 @@ function renderAlert(vm: PresenterViewModel): void {
   }
 }
 
+function renderFrameAlerts(vm: PresenterViewModel): void {
+  for (const role of ['presenter', 'audience'] as const) {
+    const row = byId(`frame-alert-${role}`);
+    setText(row.querySelector('p')!, frameMessages[role]);
+    setHidden(row, vm.frame[role] !== 'failed');
+  }
+}
+
+function renderResyncAlert(vm: PresenterViewModel): void {
+  const row = byId('resync-alert');
+  const { state } = vm.resync;
+  const shown = state === 'failed' || state === 'overflow' || state === 'unsupported';
+  setText(byId('resync-alert-text'), shown ? resyncMessages[state] : '');
+  setAttr(row, 'data-tone', state === 'unsupported' ? 'notice' : 'error');
+  setHidden(byId('resync-retry'), state !== 'failed');
+  setHidden(byId('resync-reopen'), state !== 'overflow');
+  setHidden(row, !shown);
+}
+
 function renderStage(vm: PresenterViewModel): void {
   setAttr(byId('viewer'), 'data-blackout', String(vm.blackout));
   setHidden(byId('blackout-badge'), !vm.blackout);
@@ -396,7 +417,7 @@ function renderStage(vm: PresenterViewModel): void {
     'title',
     !supported ? forwardMessages.unsupported : on ? forwardMessages.stop : forwardMessages.start,
   );
-  setDisabled(forward, !vm.can.forwarding);
+  setDisabled(forward, !vm.can.forwarding || vm.frame.presenter !== 'ok');
   setDisabled(action('previous'), !vm.can.previous);
   setDisabled(action('next'), !vm.can.next);
 }
@@ -594,6 +615,8 @@ export function renderPresenter(vm: PresenterViewModel): void {
   renderTitle(vm);
   renderSlideshow(vm);
   renderAlert(vm);
+  renderFrameAlerts(vm);
+  renderResyncAlert(vm);
   renderStage(vm);
   renderRail(vm);
   renderNotes(vm);

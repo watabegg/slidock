@@ -9,7 +9,8 @@
 // also fails when the popover reaches below the slide frame, when Tab cannot reach the end
 // button, or when an outside click does not return focus to the chip. With the settings dialog
 // open it fails when the dialog leaves the window or scrolls, or the resync checkbox or status
-// line does not match the case.
+// line does not match the case. A case's `expect` lists the visible alert rows and their buttons,
+// whether the slide frame is hidden, and whether the forwarding toggle is disabled.
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -83,6 +84,7 @@ try {
           open: item.open,
           audience: item.audience,
           settings: item.settings,
+          frameState: item.frameState,
         };
         await tab.addInitScript((value) => {
           window.__fixture = value;
@@ -136,6 +138,13 @@ try {
           const dialog = document.getElementById('settings-dialog');
           const dialogRect = dialog.open ? dialog.getBoundingClientRect() : null;
           const resync = document.getElementById('resync-on-resume');
+          const alerts = [...document.querySelectorAll('#app-alerts .app-alert')]
+            .filter((row) => !row.hidden)
+            .map((row) => row.id);
+          const alertButtons = [...document.querySelectorAll('#app-alerts button')]
+            .filter((button) => button.offsetParent !== null)
+            .map((button) => button.dataset.action);
+          const deckOpacity = getComputedStyle(document.getElementById('deck')).opacity;
           const popover = document.getElementById('slideshow-popover');
           const library = document.body.classList.contains('library-open');
           const popoverRect = popover.hidden ? null : popover.getBoundingClientRect();
@@ -151,6 +160,10 @@ try {
             popoverBottom: popoverRect && Math.round(popoverRect.bottom * 100) / 100,
             popoverLimit: popoverRect && Math.round(popoverLimit * 100) / 100,
             footerOverflow,
+            alerts,
+            alertButtons,
+            deckOpacity,
+            forwardDisabled: document.getElementById('forward-toggle').disabled,
             dialogFits:
               dialogRect &&
               dialogRect.top >= 0 &&
@@ -172,7 +185,20 @@ try {
         if (metrics.horizontalOverflow) problems.push('horizontal overflow');
         if (metrics.closeRight > width) problems.push('close button outside the window');
         if (metrics.footerOverflow) problems.push('footer overflow');
-        if (item.audience) {
+        if (item.expect?.alerts && metrics.alerts.join() !== item.expect.alerts.join())
+          problems.push(`alerts ${metrics.alerts.join() || 'none'}`);
+        if (item.expect?.buttons && metrics.alertButtons.join() !== item.expect.buttons.join())
+          problems.push(`alert buttons ${metrics.alertButtons.join() || 'none'}`);
+        if (item.expect?.deckHidden !== undefined) {
+          if ((metrics.deckOpacity === '0') !== item.expect.deckHidden)
+            problems.push(`deck opacity ${metrics.deckOpacity}`);
+        }
+        if (
+          item.expect?.forwardDisabled !== undefined &&
+          metrics.forwardDisabled !== item.expect.forwardDisabled
+        )
+          problems.push(`forward disabled ${metrics.forwardDisabled}`);
+        if (item.audience?.cursor) {
           const expected = item.audience.cursor.map(
             (value, index) => value * [width, height][index],
           );

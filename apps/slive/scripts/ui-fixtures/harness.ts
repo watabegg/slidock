@@ -11,8 +11,10 @@ type Fixture = {
   library: LibraryViewModel;
   time: { elapsed: string; clock: string };
   open?: 'popover';
-  /** Renders the slideshow window with the forwarding cursor at a fraction of #viewer. */
-  audience?: { cursor: [number, number]; darkSlide?: boolean };
+  /** Renders the slideshow window, with the forwarding cursor at a fraction of #viewer if given. */
+  audience?: { cursor?: [number, number]; darkSlide?: boolean; blackout?: boolean };
+  /** The frame controller's #viewer[data-frame-state] while a frame is loading again or failed. */
+  frameState?: 'loading' | 'failed';
   /** Opens the settings dialog. With saveFails, toggles the resync checkbox and rejects the save. */
   settings?: { resyncOnResume: boolean; saveFails?: boolean };
 };
@@ -77,10 +79,12 @@ document.documentElement.dataset.theme = fixture.theme;
 const vm = fixture.presenter;
 const deck = document.getElementById('deck') as HTMLIFrameElement;
 
-function renderAudience({ cursor, darkSlide }: NonNullable<Fixture['audience']>): void {
+function renderAudience({ cursor, darkSlide, blackout }: NonNullable<Fixture['audience']>): void {
   document.body.classList.add('audience');
   deck.srcdoc = slideDocument(vm.page, vm.clickIndex, darkSlide);
+  document.getElementById('blackout')!.hidden = !blackout;
   mountForwardCursor();
+  if (!cursor) return;
   const viewer = document.getElementById('viewer')!.getBoundingClientRect();
   showForwardCursor(cursor[0] * viewer.width, cursor[1] * viewer.height);
 }
@@ -146,6 +150,7 @@ async function openSettings({
   (document.activeElement as HTMLElement | null)?.blur();
 }
 
+if (fixture.frameState) document.getElementById('viewer')!.dataset.frameState = fixture.frameState;
 if (fixture.audience) renderAudience(fixture.audience);
 else renderPresenterWindow();
 void (fixture.settings ? openSettings(fixture.settings) : Promise.resolve()).then(() => {

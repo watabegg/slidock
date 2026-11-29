@@ -36,6 +36,17 @@ export const forwardMessages = {
   unsupported: 'この資料では使えません',
 };
 
+export const frameMessages = {
+  presenter: 'スライドを表示できませんでした',
+  audience: 'スライドショーを表示できませんでした',
+};
+
+export const resyncMessages = {
+  failed: 'スライドショーを合わせられませんでした',
+  overflow: '操作履歴が上限に達しました',
+  unsupported: 'この資料は再同期に対応していません',
+};
+
 export const noteMessages = {
   unavailable: 'この資料ではノートを使えません',
   none: 'このページにノートはありません',

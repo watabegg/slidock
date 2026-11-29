@@ -736,32 +736,38 @@ body.library-open .window-controls {
 }
 
 /* Alert strip */
-#app-alert {
+#app-alerts {
+  flex: none;
+}
+.app-alert {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: none;
   padding: 8px var(--pad);
   border-bottom: 1px solid var(--border);
   background: var(--danger-bg);
   color: var(--danger);
   font-size: 13px;
 }
-#app-alert p {
+.app-alert[data-tone='notice'] {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.app-alert p {
   flex: 1;
   min-width: 0;
   font-weight: 600;
   line-height: 1.45;
 }
-#app-alert small {
+.app-alert small {
   display: block;
   font-size: 12px;
   font-weight: 400;
 }
-#app-alert small:empty {
+.app-alert small:empty {
   display: none;
 }
-#app-alert .button {
+.app-alert .button {
   color: var(--text);
 }
 
@@ -807,6 +813,15 @@ iframe {
 #viewer > iframe {
   position: absolute;
   inset: 0;
+}
+/* A frame that is loading again or failed shows no stale slide; the blackout look wins. */
+#viewer[data-frame-state='loading']:not([data-blackout='true']),
+#viewer[data-frame-state='failed']:not([data-blackout='true']) {
+  background: var(--sunken);
+}
+#viewer[data-frame-state='loading']:not([data-blackout='true']) > iframe,
+#viewer[data-frame-state='failed']:not([data-blackout='true']) > iframe {
+  opacity: 0;
 }
 iframe.native-standby {
   opacity: 0 !important;
@@ -1501,7 +1516,7 @@ body.library-open #controls {
   visibility: hidden;
 }
 body.audience #titlebar,
-body.audience #app-alert,
+body.audience #app-alerts,
 body.audience #library,
 body.audience #notes-panel,
 body.audience #stage-splitter,
@@ -1529,6 +1544,14 @@ body.audience #viewer {
 }
 body.audience #viewer > iframe {
   opacity: 1;
+}
+body.audience #viewer[data-frame-state='loading'],
+body.audience #viewer[data-frame-state='failed'] {
+  background: #202226;
+}
+body.audience #viewer[data-frame-state='loading'] > iframe,
+body.audience #viewer[data-frame-state='failed'] > iframe {
+  opacity: 0;
 }
 
 /* Settings */

@@ -129,20 +129,56 @@
         ></button>
       </div>
     </header>
-    <div id="app-alert" role="alert" hidden>
-      <span class="alert-icon" data-icon="warn"></span>
-      <p><span id="status"></span><small id="app-alert-detail"></small></p>
-      <button id="switch-retry" type="button" class="button small" data-action="switch-retry">
-        再試行
-      </button>
-      <button
-        type="button"
-        class="icon-button small"
-        data-action="alert-dismiss"
-        aria-label="閉じる"
-        title="閉じる"
-        data-icon="close"
-      ></button>
+    <div id="app-alerts">
+      <div id="app-alert" class="app-alert" role="alert" hidden>
+        <span class="alert-icon" data-icon="warn"></span>
+        <p><span id="status"></span><small id="app-alert-detail"></small></p>
+        <button id="switch-retry" type="button" class="button small" data-action="switch-retry">
+          再試行
+        </button>
+        <button
+          type="button"
+          class="icon-button small"
+          data-action="alert-dismiss"
+          aria-label="閉じる"
+          title="閉じる"
+          data-icon="close"
+        ></button>
+      </div>
+      <div id="frame-alert-presenter" class="app-alert" role="alert" hidden>
+        <span class="alert-icon" data-icon="warn"></span>
+        <p></p>
+        <button
+          type="button"
+          class="button small"
+          data-action="retryFrame"
+          data-frame-role="presenter"
+        >
+          再試行
+        </button>
+      </div>
+      <div id="frame-alert-audience" class="app-alert" role="alert" hidden>
+        <span class="alert-icon" data-icon="warn"></span>
+        <p></p>
+        <button
+          type="button"
+          class="button small"
+          data-action="retryFrame"
+          data-frame-role="audience"
+        >
+          再試行
+        </button>
+      </div>
+      <div id="resync-alert" class="app-alert" role="alert" hidden>
+        <span class="alert-icon" data-icon="warn"></span>
+        <p id="resync-alert-text"></p>
+        <button id="resync-retry" type="button" class="button small" data-action="retryResync">
+          再試行
+        </button>
+        <button id="resync-reopen" type="button" class="button small" data-action="reopenDeck">
+          資料を開き直す
+        </button>
+      </div>
     </div>
     <section id="library" hidden>
       <aside class="library-sidebar">

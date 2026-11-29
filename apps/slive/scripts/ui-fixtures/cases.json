@@ -758,5 +758,152 @@
       "resyncOnResume": false,
       "saveFails": true
     }
+  },
+  {
+    "name": "frame-presenter-failed",
+    "presenter": {
+      "frame": {
+        "presenter": "failed"
+      },
+      "forwarding": {
+        "on": false
+      }
+    },
+    "frameState": "failed",
+    "expect": {
+      "alerts": ["frame-alert-presenter"],
+      "buttons": ["retryFrame"],
+      "deckHidden": true,
+      "forwardDisabled": true
+    }
+  },
+  {
+    "name": "frame-presenter-loading",
+    "presenter": {
+      "frame": {
+        "presenter": "loading"
+      }
+    },
+    "frameState": "loading",
+    "expect": {
+      "alerts": [],
+      "deckHidden": true,
+      "forwardDisabled": true
+    }
+  },
+  {
+    "name": "frame-presenter-failed-blackout",
+    "presenter": {
+      "frame": {
+        "presenter": "failed"
+      },
+      "blackout": true
+    },
+    "frameState": "failed",
+    "expect": {
+      "alerts": ["frame-alert-presenter"],
+      "deckHidden": false,
+      "forwardDisabled": true
+    }
+  },
+  {
+    "name": "frame-audience-failed",
+    "presenter": {
+      "frame": {
+        "audience": "failed"
+      }
+    },
+    "expect": {
+      "alerts": ["frame-alert-audience"],
+      "buttons": ["retryFrame"],
+      "deckHidden": false,
+      "forwardDisabled": false
+    }
+  },
+  {
+    "name": "resync-failed",
+    "presenter": {
+      "resync": {
+        "state": "failed"
+      }
+    },
+    "expect": {
+      "alerts": ["resync-alert"],
+      "buttons": ["retryResync"]
+    }
+  },
+  {
+    "name": "resync-overflow",
+    "presenter": {
+      "resync": {
+        "state": "overflow"
+      }
+    },
+    "expect": {
+      "alerts": ["resync-alert"],
+      "buttons": ["reopenDeck"]
+    }
+  },
+  {
+    "name": "resync-unsupported",
+    "presenter": {
+      "resync": {
+        "state": "unsupported"
+      }
+    },
+    "expect": {
+      "alerts": ["resync-alert"],
+      "buttons": []
+    }
+  },
+  {
+    "name": "alerts-stacked",
+    "presenter": {
+      "alert": {
+        "code": "display_failed"
+      },
+      "frame": {
+        "presenter": "failed",
+        "audience": "failed"
+      },
+      "resync": {
+        "state": "overflow"
+      }
+    },
+    "frameState": "failed",
+    "expect": {
+      "alerts": ["app-alert", "frame-alert-presenter", "frame-alert-audience", "resync-alert"],
+      "buttons": ["alert-dismiss", "retryFrame", "retryFrame", "reopenDeck"],
+      "forwardDisabled": true
+    }
+  },
+  {
+    "name": "slideshow-frame-failed",
+    "audience": {},
+    "frameState": "failed",
+    "presenter": {},
+    "expect": {
+      "deckHidden": true
+    }
+  },
+  {
+    "name": "slideshow-frame-loading",
+    "audience": {},
+    "frameState": "loading",
+    "presenter": {},
+    "expect": {
+      "deckHidden": true
+    }
+  },
+  {
+    "name": "slideshow-frame-failed-blackout",
+    "audience": {
+      "blackout": true
+    },
+    "frameState": "failed",
+    "presenter": {},
+    "expect": {
+      "deckHidden": true
+    }
   }
 ]
