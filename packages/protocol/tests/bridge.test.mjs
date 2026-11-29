@@ -23,6 +23,7 @@ class FakeMouseEvent {
   constructor(type, init) {
     this.type = type;
     this.stopped = false;
+    this.isTrusted = false;
     Object.assign(this, init);
   }
   stopImmediatePropagation() {
@@ -35,30 +36,40 @@ class FakeMouseEvent {
 class FakePointerEvent extends FakeMouseEvent {}
 class FakeWheelEvent extends FakeMouseEvent {}
 
-function createBridge({ preview = false } = {}) {
+function createBridge({ preview = false, beforeReplace, initialRoute } = {}) {
   const messages = [];
   const listeners = new Map();
   const frames = [];
   let now = 0;
   let opacity = '0.000001';
+  let domClick = 0;
+  const replacements = [];
+  let clickTargets = [];
   const slide = {
     dataset: { slidevNo: '1' },
     textContent: 'Slide one',
     getBoundingClientRect: () => ({ width: 980 }),
     querySelector: () => null,
-    querySelectorAll: () => [],
+    querySelectorAll: (selector) => (selector === '.slidev-vclick-target' ? clickTargets : []),
   };
   const location = new URL(
-    'https://slides.test/deck/1?nativeProtocol=1&nativeParentOrigin=https://host.test&nativeMount=mount',
+    'https://slides.test/deck/1?nativeProtocol=1&nativeParentOrigin=https://host.test&nativeMount=mount&revision=abc',
   );
   if (preview) location.searchParams.set('nativePreview', 'true');
   let hit = null;
   const parent = { postMessage: (message) => messages.push(message) };
   const router = {
-    currentRoute: { value: { query: { clicks: '0' } } },
+    currentRoute: { value: { path: '/', query: {} } },
+    async isReady() {
+      await initialRoute;
+      router.currentRoute.value = { path: '/1', query: Object.fromEntries(location.searchParams) };
+    },
     async replace({ path, query }) {
+      replacements.push({ path, query });
+      await beforeReplace?.(query);
       location.pathname = `/deck${path}`;
-      router.currentRoute.value = { query };
+      location.search = new URLSearchParams(query);
+      router.currentRoute.value = { path, query };
     },
   };
   const document = {
@@ -71,7 +82,7 @@ function createBridge({ preview = false } = {}) {
       id === '#slide-content'
         ? { getBoundingClientRect: () => ({ left: 0, top: 30, width: 960, height: 540 }) }
         : null,
-    elementFromPoint: () => hit,
+    elementFromPoint: () => (typeof hit === 'function' ? hit(domClick) : hit),
   };
   const window = {
     __slidevLabNative: { router, slides: [{ load: async () => ({ default: {} }) }] },
@@ -91,6 +102,7 @@ function createBridge({ preview = false } = {}) {
     Node: FakeElement,
     PointerEvent: FakePointerEvent,
     MouseEvent: FakeMouseEvent,
+    KeyboardEvent: FakeMouseEvent,
     WheelEvent: FakeWheelEvent,
     location,
     document,
@@ -103,6 +115,11 @@ function createBridge({ preview = false } = {}) {
   });
   return {
     messages,
+    replacements,
+    currentClick: () => domClick,
+    clickTargets(elements) {
+      clickTargets = elements;
+    },
     target(element) {
       hit = element;
     },
@@ -113,16 +130,12 @@ function createBridge({ preview = false } = {}) {
       }
       return event.stopped;
     },
-    control(data, origin = 'https://host.test') {
-      for (const listener of listeners.get('message')) listener({ source: parent, origin, data });
-    },
-    send(sessionRevision) {
+    control(data, origin = 'https://host.test', isTrusted = true) {
       for (const listener of listeners.get('message'))
-        listener({
-          source: parent,
-          origin: 'https://host.test',
-          data: { nativeState: { deckId: 'deck', page: 1, clickIndex: 0, sessionRevision } },
-        });
+        listener({ source: parent, origin, data, isTrusted });
+    },
+    send(sessionRevision, clickIndex = 0) {
+      this.control({ nativeState: { deckId: 'deck', page: 1, clickIndex, sessionRevision } });
     },
     async flush() {
       // Drain promise continuations without advancing the controlled animation frames.
@@ -131,6 +144,7 @@ function createBridge({ preview = false } = {}) {
     async frame(nextOpacity, elapsed = 16) {
       opacity = nextOpacity;
       now += elapsed;
+      domClick = Number(router.currentRoute.value.query.clicks || 0);
       const pending = frames.splice(0);
       assert.ok(pending.length, 'bridge is waiting for a rendering frame');
       for (const callback of pending) callback(now);
@@ -138,6 +152,24 @@ function createBridge({ preview = false } = {}) {
     },
   };
 }
+
+test('bridge waits for Vue Router to read the initial mount and revision query', async () => {
+  let release;
+  const initialRoute = new Promise((resolve) => (release = resolve));
+  const bridge = createBridge({ initialRoute });
+  bridge.send(1, 1);
+  await bridge.flush();
+  assert.deepEqual(bridge.messages, []);
+  assert.deepEqual(bridge.replacements, []);
+  release();
+  await bridge.flush();
+  await bridge.frame('1');
+  await bridge.frame('1');
+  const [{ query }] = bridge.replacements;
+  assert.equal(query.revision, 'abc');
+  assert.equal(query.nativeMount, 'mount');
+  assert.equal(query.clicks, '1');
+});
 
 test('a re-entering slide may become transparent after the first visibility check', async () => {
   const bridge = createBridge();
@@ -221,6 +253,7 @@ const physical = (type, target, fields = {}) =>
     button: 0,
     buttons: 0,
     pointerType: 'mouse',
+    isTrusted: true,
     ...fields,
   });
 
@@ -257,7 +290,9 @@ test('capture is opt-in and groups motion and matching wheel deltas in order', a
   const content = withinSlide();
   await drawSlide(bridge);
   const ready = bridge.messages[0].nativeBridgeReady;
-  assert.equal(ready.pointerProtocol, 2);
+  assert.equal(ready.protocolVersion, 1);
+  assert.equal(ready.pointerProtocol, 3);
+  assert.equal(ready.trustedInput, true);
   const samples = () => bridge.messages.filter(({ nativePointer }) => nativePointer);
   bridge.control({ nativePointerCapture: true }, 'https://untrusted.test');
   bridge.event(physical('pointerdown', content));
@@ -284,6 +319,7 @@ test('capture is opt-in and groups motion and matching wheel deltas in order', a
         deltaX: 0,
         deltaY,
         deltaZ: 0,
+        isTrusted: true,
       }),
     );
   bridge.event(physical('pointerdown', content, { buttons: 1 }));
@@ -382,52 +418,246 @@ test('cancel and reset release a mouse drag on its down target using the origina
   }
 });
 
-test('batch replay applies samples in order at the rendered click index without capture', async () => {
+const click = (clickIndex) => sample('click', { button: 0, clickIndex });
+const reports = (bridge) => bridge.messages.flatMap(({ nativeRendered }) => nativeRendered ?? []);
+const acks = (bridge) =>
+  bridge.messages.flatMap(({ nativePointerReplayed }) => nativePointerReplayed ?? []);
+const inputs = (bridge) =>
+  bridge.messages.filter(({ nativeInput, nativeEscape, nativePointer }) =>
+    Boolean(nativeInput || nativeEscape || nativePointer),
+  );
+const key = (key, init) => new FakeMouseEvent('keydown', { key, ...init });
+
+test('batch replay hits overlapping targets in 0→1→0 order and acknowledges after restoring', async () => {
+  const bridge = createBridge();
+  await drawSlide(bridge);
+  const targets = [withinSlide(), withinSlide()];
+  const order = [];
+  const microtasks = [];
+  for (const [i, target] of targets.entries()) {
+    const dispatch = target.dispatchEvent.bind(target);
+    target.dispatchEvent = (event) => {
+      assert.deepEqual(microtasks, order);
+      bridge.event(physical(event.type, target));
+      queueMicrotask(() => microtasks.push(i));
+      order.push(i);
+      return dispatch(event);
+    };
+  }
+  bridge.target((clickIndex) => targets[clickIndex]);
+  bridge.control({ nativePointerCapture: true });
+  bridge.event(physical('pointermove', targets[0]));
+  bridge.control({
+    nativePointerReplayLog: { id: 4, samples: [click(0), click(0), click(1), click(0)] },
+  });
+  bridge.control({ nativePointerReplayCancel: 4 }, 'https://host.test', false);
+  bridge.control({ nativePointerReplayCancel: 3 });
+  await bridge.flush();
+  assert.deepEqual(order, []);
+  for (const expected of [[], [0, 0], [0, 0], [0, 0, 1], [0, 0, 1], [0, 0, 1, 0]]) {
+    bridge.event(physical('click', targets[bridge.currentClick()]));
+    bridge.event(key('Enter', { isTrusted: true }));
+    await bridge.frame('1');
+    assert.deepEqual(order, expected);
+    assert.deepEqual(acks(bridge), []);
+  }
+  assert.deepEqual(microtasks, order);
+  assert.deepEqual(inputs(bridge), []);
+  await bridge.frame('1');
+  assert.deepEqual(acks(bridge), []);
+  await bridge.frame('1');
+  assert.deepEqual(acks(bridge), [4]);
+  assert.equal(
+    bridge.messages.at(-1).documentToken,
+    bridge.messages[0].nativeBridgeReady.documentToken,
+  );
+  assert.deepEqual(
+    reports(bridge).map(({ clickIndex }) => clickIndex),
+    [0],
+  );
+  assert.deepEqual(
+    bridge.replacements.map(({ query }) => query.clicks),
+    ['0', '0', '1', '0', '0'],
+  );
+  for (const { query } of bridge.replacements) {
+    assert.equal(query.nativeMount, 'mount');
+    assert.equal(query.revision, 'abc');
+    assert.equal(query.embedded, 'true');
+  }
+  bridge.event(physical('click', targets[0]));
+  assert.equal(inputs(bridge).at(-1).nativePointer.clickIndex, 0);
+});
+
+test('replay waits another frame when the click target shifts after Vue updates', async () => {
   const bridge = createBridge();
   await drawSlide(bridge);
   const content = withinSlide();
-  const dispatched = content.dispatchEvent.bind(content);
-  const microtasks = [];
-  content.dispatchEvent = (event) => {
-    bridge.event(physical(event.type, content));
-    queueMicrotask(() => microtasks.push(event.type));
-    return dispatched(event);
-  };
+  let x = 0;
+  content.getBoundingClientRect = () => ({ x, y: 0, width: 100, height: 100 });
+  bridge.clickTargets([content]);
+  bridge.target(content);
+  bridge.control({ nativePointerReplayLog: { id: 4, samples: [click(1)] } });
+  await bridge.flush();
+  await bridge.frame('1');
+  x = 10;
+  await bridge.frame('1');
+  assert.equal(content.events.length, 0);
+  await bridge.frame('1');
+  assert.equal(content.events.length, 1);
+  await bridge.frame('1');
+  await bridge.frame('1');
+  assert.deepEqual(acks(bridge), [4]);
+});
+
+test('a state race keeps replay serialized and acknowledges only after the newest state renders', async () => {
+  let release;
+  const heldRoute = new Promise((resolve) => (release = resolve));
+  const bridge = createBridge({
+    beforeReplace: ({ clicks }) => (clicks === '1' ? heldRoute : undefined),
+  });
+  await drawSlide(bridge);
+  const content = withinSlide();
+  bridge.target(content);
+  bridge.control({ nativePointerReplayLog: { id: 4, samples: [click(1), click(0)] } });
+  await bridge.flush();
+  bridge.send(2, 2);
+  bridge.send(3, 3);
+  assert.deepEqual(
+    bridge.replacements.map(({ query }) => query.clicks),
+    ['0', '1'],
+  );
+  release();
+  await bridge.flush();
+  for (let i = 0; i < 4; i++) await bridge.frame('1');
+  assert.equal(content.events.length, 2);
+  assert.equal(bridge.replacements.at(-1).query.clicks, '3');
+  bridge.send(4, 4);
+  await bridge.frame('1');
+  await bridge.frame('1');
+  assert.deepEqual(acks(bridge), []);
+  await bridge.frame('1');
+  assert.deepEqual(
+    reports(bridge).map(({ sessionRevision, clickIndex }) => [sessionRevision, clickIndex]),
+    [
+      [1, 0],
+      [4, 4],
+    ],
+  );
+  assert.deepEqual(acks(bridge), [4]);
+  assert.equal(bridge.currentClick(), 4);
+});
+
+for (const stop of ['cancel', 'timeout', 'cancel during restore', 'timeout during restore']) {
+  test(`batch ${stop} restores the latest state without acknowledging the batch`, async () => {
+    const bridge = createBridge();
+    await drawSlide(bridge);
+    const content = withinSlide();
+    bridge.target(content);
+    bridge.control({ nativePointerCapture: true });
+    bridge.control({ nativePointerReplayLog: { id: 4, samples: [click(1)] } });
+    await bridge.flush();
+    const restoring = stop.endsWith('during restore');
+    if (restoring) {
+      await bridge.frame('1');
+      await bridge.frame('1');
+    }
+    if (stop.startsWith('cancel')) bridge.control({ nativePointerReplayCancel: 4 });
+    bridge.send(2, 2);
+    await bridge.frame('1', stop.startsWith('timeout') ? 5001 : 16);
+    await bridge.frame('1');
+    await bridge.frame('1');
+    assert.equal(content.events.length, restoring ? 1 : 0);
+    assert.deepEqual(acks(bridge), []);
+    assert.deepEqual(
+      reports(bridge).map(({ clickIndex }) => clickIndex),
+      [0, 2],
+    );
+    bridge.event(physical('click', content));
+    assert.equal(inputs(bridge).at(-1).nativePointer.clickIndex, 2);
+  });
+}
+
+test('synthetic keys remain blocked and synthetic pointer or parent events cannot forward input', async () => {
+  const bridge = createBridge();
+  await drawSlide(bridge);
+  const content = withinSlide();
+  bridge.control({ nativePointerCapture: true }, 'https://host.test', false);
+  bridge.event(physical('click', content));
+  assert.deepEqual(inputs(bridge), []);
+  bridge.control({ nativePointerCapture: true });
+  for (const name of ['Enter', 'B', 'Escape']) {
+    const event = key(name);
+    assert.equal(bridge.event(event), true);
+    assert.equal(event.defaultPrevented, true);
+  }
+  const keyup = new FakeMouseEvent('keyup', { key: 'Enter' });
+  assert.equal(bridge.event(keyup), true);
+  assert.equal(keyup.defaultPrevented, true);
+  for (const type of [
+    'click',
+    'pointerdown',
+    'pointermove',
+    'pointerup',
+    'pointercancel',
+    'pointerout',
+  ]) {
+    bridge.event(physical(type, content, { isTrusted: false, relatedTarget: null }));
+  }
+  bridge.event(new FakeWheelEvent('wheel', { target: content, clientX: 480, clientY: 300 }));
+  assert.deepEqual(inputs(bridge), []);
+  bridge.event(key('Enter', { isTrusted: true }));
+  bridge.event(key('B', { isTrusted: true }));
+  bridge.event(key('Escape', { isTrusted: true }));
+  const editor = new FakeElement([
+    'input,textarea,select,[contenteditable=true],[contenteditable=""]',
+  ]);
+  const editing = key('Enter', { target: editor, isTrusted: true });
+  assert.equal(bridge.event(editing), true);
+  assert.equal(editing.defaultPrevented, undefined);
+  bridge.event(physical('pointerdown', content, { buttons: 1 }));
+  bridge.event(physical('pointerup', content, { isTrusted: false }));
+  bridge.event({ type: 'blur', isTrusted: false });
+  assert.equal(inputs(bridge).at(-1).nativePointer.kind, 'down');
+  bridge.event({ type: 'blur', isTrusted: true });
+  assert.deepEqual(
+    inputs(bridge).map(
+      ({ nativeInput, nativeEscape, nativePointer }) =>
+        nativeInput ?? (nativeEscape ? 'escape' : nativePointer.kind),
+    ),
+    ['next', 'toggleBlackout', 'escape', 'down', 'cancel'],
+  );
+});
+
+test('QA requires a document-bound token from the real parent and consumes it once', async () => {
+  const bridge = createBridge();
+  await drawSlide(bridge);
+  const content = withinSlide();
   bridge.target(content);
   bridge.control({ nativePointerCapture: true });
-  bridge.control({
-    nativePointerReplayLog: {
-      id: 4,
-      samples: [
-        sample('down', { clickIndex: 7 }),
-        sample('up', { clickIndex: 8 }),
-        sample('click', { clickIndex: 9 }),
-      ],
-    },
-  });
-  await bridge.flush();
+  const { documentToken } = bridge.messages[0].nativeBridgeReady;
+  const token = 'random-test-token-from-host';
+  const arm = { nativeQaArm: { documentToken, token } };
+  const command = { nativeQaToken: token, nativeTestPointer: [click(0)], nativeTestKey: 'Enter' };
+  bridge.control({ nativeTestPointer: [click(0)], nativeTestKey: 'Enter' });
+  bridge.control(arm, 'https://evil.test');
+  bridge.control(arm, 'https://host.test', false);
+  bridge.control({ nativeQaArm: { documentToken: 'stale', token } });
+  bridge.control(command);
+  assert.deepEqual(inputs(bridge), []);
+  assert.equal(content.events.length, 0);
+  bridge.control(arm);
+  bridge.control(command, 'https://host.test', false);
+  assert.deepEqual(inputs(bridge), []);
+  bridge.control(command);
+  assert.equal(content.events.length, 1);
+  assert.equal(content.events[0].isTrusted, false);
   assert.deepEqual(
-    content.events.map(({ type }) => type),
-    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'],
+    inputs(bridge).map(({ nativePointer, nativeInput }) => nativePointer?.kind ?? nativeInput),
+    ['click', 'next'],
   );
-  assert.deepEqual(
-    microtasks,
-    content.events.map(({ type }) => type),
-  );
-  assert.equal(
-    bridge.messages.some((message) => message.nativePointer),
-    false,
-  );
-  await bridge.frame('1');
-  assert.equal(
-    bridge.messages.some((message) => message.nativePointerReplayed),
-    false,
-  );
-  await bridge.frame('1');
-  const ready = bridge.messages[0].nativeBridgeReady;
-  const replayed = bridge.messages.at(-1);
-  assert.equal(replayed.nativePointerReplayed, 4);
-  assert.equal(replayed.documentToken, ready.documentToken);
-  bridge.event(physical('pointerdown', content));
-  assert.equal(bridge.messages.at(-1).nativePointer.kind, 'down');
+  bridge.control(command);
+  bridge.control(arm);
+  bridge.control(command);
+  assert.equal(content.events.length, 1);
+  assert.equal(inputs(bridge).length, 2);
 });

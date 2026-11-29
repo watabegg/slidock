@@ -3,8 +3,9 @@ export type NativeSlidevQueryValue = string | number | null | undefined | (strin
 export interface NativeSlidevRuntime {
   router: {
     currentRoute: {
-      value: { query: Record<string, NativeSlidevQueryValue> };
+      value: { path: string; query: Record<string, NativeSlidevQueryValue> };
     };
+    isReady(): Promise<void>;
     replace(location: {
       path: string;
       query: Record<string, NativeSlidevQueryValue>;
