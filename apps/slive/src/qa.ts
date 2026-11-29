@@ -206,10 +206,11 @@ type NativeQaElementMap = {
       await rendered();
       check('bridge supports pointer forwarding', poc.frames.pointerSupported());
       check('bridge supports resync', poc.frames.resyncSupported());
+      type ProbePointer = Omit<NativePointerSample, 'w' | 'h'>;
       const sample = (
-        kind: NativePointerSample['kind'],
-        fields: Partial<NativePointerSample> = {},
-      ): NativePointerSample => {
+        kind: ProbePointer['kind'],
+        fields: Partial<ProbePointer> = {},
+      ): ProbePointer => {
         const { page, clickIndex } = poc.getState();
         return {
           kind,
@@ -217,15 +218,13 @@ type NativeQaElementMap = {
           clickIndex,
           u: 0.4,
           v: 0.5,
-          w: 980,
-          h: 552,
           button: ['down', 'up', 'click'].includes(kind) ? 0 : -1,
           buttons: kind === 'down' || kind === 'move' ? 1 : 0,
           mods: 0,
           ...fields,
         };
       };
-      const pointer = (event: NativePointerSample) => qaCommand({ nativeTestPointer: [event] });
+      const pointer = (event: ProbePointer) => qaCommand({ nativeTestPointer: [event] });
       const wheel = () => pointer(sample('wheel', { dy: -120, deltaMode: 0 }));
       const drag = async () => {
         pointer(sample('down'));
@@ -327,6 +326,8 @@ type NativeQaElementMap = {
           check('capture stays disabled with slideshow hidden', !poc.forwarding());
           const input = {
             ...sample('wheel', { dy: -120 }),
+            w: 1,
+            h: 1,
             deckId: 'probe',
             epoch: Date.now(),
             seq: 1,

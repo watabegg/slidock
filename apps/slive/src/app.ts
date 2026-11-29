@@ -134,7 +134,12 @@ async function mountApp(): Promise<void> {
   }
 
   function shouldCapture(): boolean {
-    return forwardOn && slideshow.actual.visible === true && canToggleForwarding();
+    return (
+      forwardOn &&
+      slideshow.actual.visible === true &&
+      canToggleForwarding() &&
+      frameHealth('audience') === 'ok'
+    );
   }
 
   function shouldRecord(): boolean {
@@ -168,12 +173,13 @@ async function mountApp(): Promise<void> {
     frameStatuses[status.role] = status;
     if (
       status.role === 'audience' &&
-      status.phase === 'loading' &&
+      status.phase !== 'ready' &&
       previous?.phase === 'ready' &&
-      matchesDeck(previous) &&
-      inputLog?.complete
-    )
-      inputLog.dirty = true;
+      matchesDeck(previous)
+    ) {
+      if (inputLog?.complete) inputLog.dirty = true;
+      forwardSender?.reset();
+    }
     if (presenter && status.role === 'presenter') {
       if (status.phase === 'ready') viewer.removeAttribute('data-frame-state');
       else viewer.setAttribute('data-frame-state', status.phase);
@@ -215,7 +221,11 @@ async function mountApp(): Promise<void> {
     if (forwardSender) {
       interruptLog(!resync && shouldCapture());
       frames.setPointerCapture(false);
-      forwardSender.reset(opened && slideshow.actual.visible === true ? state : undefined);
+      forwardSender.reset(
+        opened && slideshow.actual.visible === true && frameHealth('audience') === 'ok'
+          ? state
+          : undefined,
+      );
     } else if (previous) forwardReceiver?.reset(previous);
   }
 

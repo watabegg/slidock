@@ -494,8 +494,11 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
     usedQaTokens.add(qaToken);
     qaToken = undefined;
     if (Array.isArray(data.nativeTestPointer)) {
+      // The host cannot inspect the cross-origin deck's slide geometry.
+      const rect = document.querySelector('#slide-content')?.getBoundingClientRect();
       for (const value of data.nativeTestPointer) {
-        const sample = pointerReplay(value);
+        if (!rect || !isNativeMessageRecord(value)) continue;
+        const sample = pointerReplay({ ...value, w: rect.width, h: rect.height });
         if (sample) pointer.test(sample);
       }
     }

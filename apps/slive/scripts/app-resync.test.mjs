@@ -52,6 +52,13 @@ const initial = {
   timer: { startedAt: null, elapsedMs: 0 },
 };
 const committed = { ...initial, sessionRevision: 2 };
+const audienceAttempt = {
+  deckId: committed.deckId,
+  revision: committed.revision,
+  sessionRevision: committed.sessionRevision,
+  role: 'audience',
+  attemptId: 1,
+};
 const deckSwitch = {
   kind: 'pending',
   requestId: 1,
@@ -86,7 +93,9 @@ async function startApp(role = 'presenter') {
       }
       discardPreparation() {}
       discardResync() {}
-      setPointerCapture() {}
+      setPointerCapture(enabled) {
+        this.capturing = enabled;
+      }
       replayPointer() {}
       update(state) {
         if (this.state?.deckId !== state.deckId || this.state.revision !== state.revision)
@@ -185,10 +194,12 @@ async function startApp(role = 'presenter') {
   const session = (patch) => emit('session', patch);
   session(committed);
   emit('deck-switch', { kind: 'idle', requestId: 1 });
+  if (role === 'presenter') emit('frame-status', { ...audienceAttempt, phase: 'ready' });
   await tick();
   const poc = window.__nativePoc;
   assert.ok(poc);
-  function pointer({ page, clickIndex } = poc.getState()) {
+  function pointer(sample = {}) {
+    const { page, clickIndex } = poc.getState();
     poc.frames.callbacks.onPointer({
       page,
       clickIndex,
@@ -200,6 +211,7 @@ async function startApp(role = 'presenter') {
       button: 0,
       buttons: 0,
       mods: 0,
+      ...sample,
     });
   }
   const requests = () =>
@@ -238,6 +250,50 @@ async function startApp(role = 'presenter') {
     },
   };
 }
+
+test('audience loading and failure pause live sends and leave captured input available for resync', async () => {
+  const app = await startApp();
+  app.poc.frames.ready();
+  const forwarded = () =>
+    app.commands
+      .filter(({ command }) => command === 'pointer_forward')
+      .map(({ args }) => args.input.kind);
+  const status = (attemptId, phase) =>
+    app.emit('frame-status', { ...audienceAttempt, attemptId, phase });
+
+  app.pointer({ kind: 'down', buttons: 1 });
+  await tick();
+  assert.deepEqual(forwarded(), ['down']);
+
+  for (const [phase, sample] of [
+    ['loading', { kind: 'move', button: -1, buttons: 1 }],
+    ['failed', { kind: 'up' }],
+  ]) {
+    status(2, phase);
+    assert.equal(app.poc.forwarding(), false);
+    assert.equal(app.poc.frames.capturing, true);
+    app.pointer(sample);
+    await tick();
+    assert.deepEqual(forwarded(), ['down']);
+  }
+  status(3, 'loading');
+  status(3, 'ready');
+  assert.equal(app.poc.forwarding(), true);
+  app.pointer();
+  await tick();
+  assert.deepEqual(forwarded(), ['down', 'click']);
+  assert.equal(app.requests().length, 0);
+  assert.ok(!app.commands.some(({ command }) => command === 'viewer_retry'));
+
+  app.poc.toggleForwarding();
+  app.poc.toggleForwarding();
+  await tick();
+  const [request] = app.requests();
+  assert.deepEqual(
+    Array.from(request.samples, ({ kind }) => kind),
+    ['down', 'move', 'up', 'click'],
+  );
+});
 
 test('applySession keeps resync across position and blackout and only completion cleans the log', async () => {
   const app = await startApp();

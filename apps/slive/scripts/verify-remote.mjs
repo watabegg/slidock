@@ -479,7 +479,7 @@ async function verify(remoteOrigin, protocol, metadata) {
           protocolVersion: 999,
           deckId: s.deckId,
           mount: s.mount,
-          documentToken: s.token,
+          documentToken: `${s.token}-new-document`,
         },
       };
     });

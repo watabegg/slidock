@@ -651,6 +651,8 @@ test('QA requires a document-bound token from the real parent and consumes it on
   bridge.control(command);
   assert.equal(content.events.length, 1);
   assert.equal(content.events[0].isTrusted, false);
+  assert.equal(inputs(bridge)[0].nativePointer.w, 960);
+  assert.equal(inputs(bridge)[0].nativePointer.h, 540);
   assert.deepEqual(
     inputs(bridge).map(({ nativePointer, nativeInput }) => nativePointer?.kind ?? nativeInput),
     ['click', 'next'],
