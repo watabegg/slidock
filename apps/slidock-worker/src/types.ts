@@ -1,7 +1,9 @@
+import type { CatalogIndex } from './catalog-index.js';
 import type { BrowserRunBinding } from '@slidock/adapter-cloudflare';
 
 /** Wrangler generates Env from wrangler.jsonc; only out-of-band values are added here. */
 export type WorkerEnv = Env & {
+  CATALOG: DurableObjectNamespace<CatalogIndex>;
   BROWSER?: BrowserRunBinding;
   HUB_JOBS_ENABLED?: string;
   PUBLISH_TOKEN?: string;

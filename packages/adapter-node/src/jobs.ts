@@ -11,7 +11,11 @@ import type {
 import { JOB_CLEANUP_INTERVAL_MS } from '@slidock/server';
 import { isJobId, type JobSnapshot } from '@slidock/protocol';
 import { isDeckId } from '@slidock/server/catalog';
-import { createMemoryPublicationStoreWithState } from './publication-store.js';
+import {
+  commitMemoryPublication,
+  createMemoryPublicationStoreWithState,
+  newMemoryPublicationDeck,
+} from './publication-store.js';
 
 type MemoryState = Parameters<typeof createMemoryPublicationStoreWithState>[0] & {
   jobs: Map<string, PublicationJobRecord>;
@@ -269,6 +273,7 @@ function ensureSnapshot(job: NewPublicationJob): PublicationJobRecord {
 export function createMemoryPublicationJobStore(): PublicationJobStore {
   const state: MemoryState = {
     decks: new Map(),
+    projections: new Map(),
     jobs: new Map(),
     tombstones: new Set(),
     inputDeletes: new Map(),
@@ -423,7 +428,7 @@ export function createMemoryPublicationJobStore(): PublicationJobStore {
       if (existing) return replayOrConflict(existing, job.requestHash);
       if (jobCount(state, snapshot.deckId) >= 10) return { outcome: 'limit' };
 
-      const deck = state.decks.get(snapshot.deckId) ?? { generation: 0n, current: null };
+      const deck = state.decks.get(snapshot.deckId) ?? newMemoryPublicationDeck();
       deck.generation += 1n;
       state.decks.set(snapshot.deckId, deck);
       const now = new Date().toISOString();
@@ -553,9 +558,17 @@ export function createMemoryPublicationJobStore(): PublicationJobStore {
         return 'superseded';
       }
       if (!jobIsCurrentLease(record, lease)) return 'lease_lost';
-      deck.current = clone(manifest);
-      record.snapshot.result = clone(result);
-      record.snapshot.stages = clone(stages);
+      if (
+        (manifest.id !== undefined && manifest.id !== lease.deckId) ||
+        manifest.revision !== result.revision
+      )
+        throw new Error('Publication commit does not match its deck or result revision');
+      const nextResult = clone(result);
+      const nextStages = clone(stages);
+      if (!commitMemoryPublication(state, deck, lease.deckId, record.generation, manifest))
+        return 'superseded';
+      record.snapshot.result = nextResult;
+      record.snapshot.stages = nextStages;
       record.snapshot.phase = 'thumbnail';
       touch(record, lease.now);
       return 'published';

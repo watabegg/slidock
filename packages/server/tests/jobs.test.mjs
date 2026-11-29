@@ -146,6 +146,15 @@ test('renderer absent is partial after commit, while configured renderer uses fi
   assert.equal(done.snapshot.result.thumbnail, 'ready');
   assert.equal(rendered.origin, 'https://slides.example');
   assert.equal(rendered.searchParams.get('revision'), done.snapshot.result.revision);
+  for (const fixture of [f, g]) {
+    const job = (await stored(fixture)).snapshot;
+    assert.equal(
+      await fixture.options.publications.hasCommittedRevision(job.deckId, job.result.revision),
+      true,
+    );
+    const page = await fixture.options.catalog.listPage({ limit: 1 });
+    assert.equal(page.projections[0].thumbnailReady, fixture === g);
+  }
 });
 test('compiler diagnostics never leak raw source or error, and runtime change fails before compiler/current', async () => {
   const f = jobOptions();

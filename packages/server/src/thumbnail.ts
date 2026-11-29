@@ -68,6 +68,7 @@ export async function captureAndStoreThumbnail(
   const existing = await env.artifacts.get(key);
   if (existing) {
     validatePng(new Uint8Array(await new Response(existing.body).arrayBuffer()));
+    await env.publications.markThumbnailReady?.(deckId, revision);
     return { status: 'cached', src: `/${key}`, usedMs: null };
   }
   if (!env.renderThumbnail)
@@ -97,6 +98,7 @@ export async function captureAndStoreThumbnail(
       if (!winner) throw captureError('BROWSER_FAILED', 'Thumbnail storage is unavailable.');
       validatePng(new Uint8Array(await new Response(winner.body).arrayBuffer()));
     }
+    await env.publications.markThumbnailReady?.(deckId, revision);
     return { status: inserted ? 'created' : 'cached', src: `/${key}`, usedMs: thumbnail.usedMs };
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);

@@ -141,7 +141,7 @@ export interface PublicationJobStore {
   }): Promise<PublicationJobRecord | null>;
   /** All checkpoint/finish updates require running status, matching token and unexpired lease. False means stop immediately. */
   checkpoint(lease: JobLease, update: JobCheckpoint): Promise<boolean>;
-  /** Atomically fence generation+lease, change current and save published result+stages. */
+  /** Atomically fence generation and lease, then save current, revision ledger, catalog and job result. */
   commitPublication(
     lease: JobLease,
     manifest: ReleaseManifest,

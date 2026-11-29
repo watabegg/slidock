@@ -5,6 +5,8 @@ import {
   runPublicationJobCleanup,
 } from '@slidock/server';
 import type {
+  CatalogDraft,
+  CatalogProjection,
   JobCleanupLease,
   JobAdmissionResult,
   JobCheckpoint,
@@ -21,12 +23,16 @@ import type { JobResult, StageSnapshot } from '@slidock/protocol';
 import { isJobId } from '@slidock/protocol';
 import {
   createCloudflareOptions,
+  createDurableObjectCatalogStore,
   createDeckBoundDurableObjectPublicationJobStore,
 } from '@slidock/adapter-cloudflare';
 import { DurableObject } from 'cloudflare:workers';
+import { catalogProjectionForManifest, mergeCatalogProjection } from '@slidock/server/catalog';
+import { isRecord } from '@slidock/server/manifest';
 import type { WorkerEnv } from './types.js';
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
+const CATALOG_RETRY_MS = 5_000;
 const MAX_ACTIVE_JOBS = 10;
 const LEGACY_UNSCOPED_DECK_ID = '__legacy__';
 
@@ -38,6 +44,12 @@ interface GenerationRow {
 
 interface CurrentRow {
   current: string | null;
+}
+
+interface CatalogDeliveryRow {
+  projection: string;
+  delivery_id: string | null;
+  retry_at: number | null;
 }
 
 interface IdentityRow {
@@ -206,7 +218,7 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
   constructor(ctx: DurableObjectState, env: WorkerEnv) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      this.initializeSchema();
+      this.ctx.storage.transactionSync(() => this.initializeSchema());
     });
   }
 
@@ -315,7 +327,43 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
         CHECK ((lease_token IS NULL AND lease_until IS NULL) OR (lease_token IS NOT NULL AND lease_until IS NOT NULL))
       )
     `);
-    sql.exec('UPDATE schema_version SET version = 4 WHERE id = 1');
+    sql.exec(`CREATE TABLE IF NOT EXISTS committed_revisions (
+      deck_id TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      thumbnail_ready INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (deck_id, revision)
+    )`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS catalog_delivery (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      projection TEXT NOT NULL,
+      delivery_id TEXT,
+      retry_at INTEGER
+    )`);
+    if (version < SCHEMA_VERSION) {
+      sql.exec(`
+        INSERT OR IGNORE INTO committed_revisions (deck_id, revision)
+        SELECT deck_id, revision FROM (
+          SELECT json_extract(current, '$.id') AS deck_id,
+                 json_extract(current, '$.revision') AS revision
+          FROM state WHERE id = 1 AND json_valid(current) AND json_type(current, '$.revision') = 'text'
+        )
+        WHERE deck_id IS NOT NULL AND length(revision) = 64
+          AND revision NOT GLOB '*[^a-f0-9]*'
+      `);
+      sql.exec(`
+        INSERT INTO committed_revisions (deck_id, revision, thumbnail_ready)
+        SELECT deck_id, revision, MAX(thumbnail_ready) FROM (
+          SELECT deck_id, json_extract(result, '$.revision') AS revision,
+                 COALESCE(json_extract(result, '$.thumbnail') = 'ready', 0) AS thumbnail_ready
+          FROM jobs WHERE kind = 'publication' AND json_valid(result) AND json_type(result, '$.revision') = 'text'
+        )
+        WHERE length(revision) = 64 AND revision NOT GLOB '*[^a-f0-9]*'
+        GROUP BY deck_id, revision
+        ON CONFLICT (deck_id, revision) DO UPDATE
+        SET thumbnail_ready = committed_revisions.thumbnail_ready OR excluded.thumbnail_ready
+      `);
+      sql.exec('UPDATE schema_version SET version = ? WHERE id = 1', SCHEMA_VERSION);
+    }
   }
 
   private identityValue(): string | null {
@@ -598,6 +646,96 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
     }
   }
 
+  private catalogDelivery(): CatalogDeliveryRow | undefined {
+    return this.ctx.storage.sql
+      .exec<SqlRow<CatalogDeliveryRow>>(
+        'SELECT projection, delivery_id, retry_at FROM catalog_delivery WHERE id = 1',
+      )
+      .toArray()[0];
+  }
+
+  private thumbnailState(deckId: string, revision: string): number | undefined {
+    return this.ctx.storage.sql
+      .exec<SqlRow<{ thumbnail_ready: number }>>(
+        'SELECT thumbnail_ready FROM committed_revisions WHERE deck_id = ? AND revision = ?',
+        deckId,
+        revision,
+      )
+      .toArray()[0]?.thumbnail_ready;
+  }
+
+  private queueCatalog(projection: CatalogProjection): boolean {
+    const stored = this.catalogDelivery();
+    const previous = stored ? fromRpc<CatalogProjection>(stored.projection) : undefined;
+    const merged = mergeCatalogProjection(previous, projection);
+    if (merged === previous) return false;
+    const serialized = toRpc(merged);
+    if (serialized === stored?.projection) return true;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO catalog_delivery (id, projection, delivery_id, retry_at) VALUES (1, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET projection = excluded.projection,
+         delivery_id = excluded.delivery_id, retry_at = excluded.retry_at`,
+      serialized,
+      crypto.randomUUID(),
+      Date.now(),
+    );
+    return true;
+  }
+
+  private recordCommit(deckId: string, generation: number, manifest: object): boolean {
+    const projection = catalogProjectionForManifest(manifest, deckId, String(generation));
+    if (projection) {
+      projection.thumbnailReady = this.thumbnailState(deckId, projection.revision) === 1;
+      if (!this.queueCatalog(projection)) return false;
+      this.ctx.storage.sql.exec(
+        'INSERT OR IGNORE INTO committed_revisions (deck_id, revision) VALUES (?, ?)',
+        deckId,
+        projection.revision,
+      );
+    } else if (this.catalogDelivery()) {
+      // Legacy callers can store opaque state on a fresh object.
+      return false;
+    }
+    this.ctx.storage.sql.exec('UPDATE state SET current = ? WHERE id = 1', toRpc(manifest));
+    return true;
+  }
+
+  private async deliverCatalog(deckId: string, immediate = false): Promise<void> {
+    try {
+      const delivery = await this.withDeck(deckId, async (transaction, identity) => {
+        const row = this.catalogDelivery();
+        if (
+          row?.delivery_id == null ||
+          row.retry_at === null ||
+          (!immediate && row.retry_at > Date.now())
+        )
+          return undefined;
+        // Persist the next attempt before doing RPC so an interrupted attempt can restart.
+        this.ctx.storage.sql.exec(
+          'UPDATE catalog_delivery SET retry_at = ? WHERE id = 1',
+          Date.now() + CATALOG_RETRY_MS,
+        );
+        await this.refreshAlarm(transaction, identity);
+        return row;
+      });
+      if (!delivery) return;
+      if (!this.env.CATALOG) throw new Error('Catalog coordinator is unavailable');
+      await createDurableObjectCatalogStore(this.env.CATALOG).upsert(
+        fromRpc<CatalogProjection>(delivery.projection),
+      );
+      await this.withDeck(deckId, async (transaction, identity) => {
+        this.ctx.storage.sql.exec(
+          `UPDATE catalog_delivery SET delivery_id = NULL, retry_at = NULL
+           WHERE id = 1 AND delivery_id = ?`,
+          delivery.delivery_id,
+        );
+        await this.refreshAlarm(transaction, identity);
+      });
+    } catch {
+      console.warn(JSON.stringify({ event: 'catalog-delivery-retry', deckId }));
+    }
+  }
+
   private async refreshAlarm(transaction: SqlTransaction, deckId: string): Promise<void> {
     const jobAlarm = this.ctx.storage.sql
       .exec<SqlRow<AlarmRow>>(
@@ -628,12 +766,24 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
       cleanupAlarm = Math.max(lastStartedAt, leaseUntil);
     }
     const jobAlarmAt = jobAlarm.alarm_at === null ? null : checkedTime(jobAlarm.alarm_at);
-    const alarmAt =
+    const nextJobOrCleanup =
       jobAlarmAt === null
         ? cleanupAlarm
         : cleanupAlarm === null
           ? jobAlarmAt
           : Math.min(jobAlarmAt, cleanupAlarm);
+    const catalogAlarm =
+      this.ctx.storage.sql
+        .exec<SqlRow<{ retry_at: number | null }>>(
+          'SELECT retry_at FROM catalog_delivery WHERE id = 1',
+        )
+        .toArray()[0]?.retry_at ?? null;
+    const alarmAt =
+      nextJobOrCleanup === null
+        ? catalogAlarm
+        : catalogAlarm === null
+          ? nextJobOrCleanup
+          : Math.min(nextJobOrCleanup, catalogAlarm);
     if (alarmAt === null) {
       await transaction.deleteAlarm();
       return;
@@ -669,20 +819,81 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
     });
   }
 
+  async hasCommittedRevision(deckId: string, revision: string): Promise<boolean> {
+    return this.withDeck(deckId, () => this.thumbnailState(deckId, revision) !== undefined, false);
+  }
+
+  async markThumbnailReady(deckId: string, revision: string): Promise<void> {
+    const changed = await this.withDeck(
+      deckId,
+      async (transaction, identity) => {
+        if (this.thumbnailState(identity, revision) === undefined) return false;
+        this.ctx.storage.sql.exec(
+          'UPDATE committed_revisions SET thumbnail_ready = 1 WHERE deck_id = ? AND revision = ? AND thumbnail_ready = 0',
+          identity,
+          revision,
+        );
+        const stored = this.catalogDelivery();
+        const current = stored ? fromRpc<CatalogProjection>(stored.projection) : undefined;
+        if (current?.revision !== revision || current.thumbnailReady) return false;
+        this.queueCatalog({ ...current, thumbnailReady: true });
+        await this.refreshAlarm(transaction, identity);
+        return true;
+      },
+      false,
+    );
+    if (changed) this.ctx.waitUntil(this.deliverCatalog(deckId, true));
+  }
+
+  async backfillCatalog(projectionJson: string): Promise<boolean> {
+    const draft = fromRpc<CatalogDraft>(projectionJson);
+    const indexed = await this.withDeck(
+      draft.deckId,
+      async (transaction, identity) => {
+        const current = this.ctx.storage.sql
+          .exec<SqlRow<CurrentRow>>('SELECT current FROM state WHERE id = 1')
+          .one().current;
+        const manifest = current === null ? null : fromRpc<unknown>(current);
+        if (!isRecord(manifest) || manifest.id !== identity || manifest.revision !== draft.revision)
+          return false;
+        const ready = this.thumbnailState(identity, draft.revision);
+        if (ready === undefined) return false;
+        const stored = this.catalogDelivery();
+        const previous = stored ? fromRpc<CatalogProjection>(stored.projection) : undefined;
+        if (previous && previous.revision !== draft.revision) return false;
+        const thumbnailReady = draft.thumbnailReady || ready === 1;
+        if (thumbnailReady && ready === 0) {
+          this.ctx.storage.sql.exec(
+            'UPDATE committed_revisions SET thumbnail_ready = 1 WHERE deck_id = ? AND revision = ?',
+            identity,
+            draft.revision,
+          );
+        }
+        this.queueCatalog({ ...draft, generation: previous?.generation ?? '0', thumbnailReady });
+        await this.refreshAlarm(transaction, identity);
+        return true;
+      },
+      false,
+    );
+    if (indexed) this.ctx.waitUntil(this.deliverCatalog(draft.deckId, true));
+    return indexed;
+  }
+
   async commit(generation: number, manifest: object, deckId?: string): Promise<boolean> {
-    return this.withDeck(deckId, () => {
+    const identity = checkedDeckId(deckId ?? this.identityValue() ?? LEGACY_UNSCOPED_DECK_ID);
+    const committed = await this.withDeck(identity, async (transaction) => {
       if (
         !Number.isSafeInteger(generation) ||
         generation < 1 ||
-        this.currentGeneration() !== generation
-      ) {
+        this.currentGeneration() !== generation ||
+        !this.recordCommit(identity, generation, manifest)
+      )
         return false;
-      }
-      const current = JSON.stringify(manifest);
-      if (current === undefined) throw new Error('Publication manifest is not JSON serializable');
-      this.ctx.storage.sql.exec('UPDATE state SET current = ? WHERE id = 1', current);
+      await this.refreshAlarm(transaction, identity);
       return true;
     });
+    if (committed) this.ctx.waitUntil(this.deliverCatalog(identity, true));
+    return committed;
   }
 
   async jobsSubmit(jobJson: string): Promise<string> {
@@ -1077,19 +1288,20 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
     if (manifest.id !== deckId || manifest.revision !== result.revision) {
       throw new Error('Publication commit does not match its deck or result revision');
     }
-    return this.withDeck(deckId, async (transaction, identity) => {
+    const outcome = await this.withDeck(deckId, async (transaction, identity) => {
       const record = this.loadRecord(identity, lease.jobId);
       if (!this.leaseMatches(record, lease)) return 'lease_lost';
       const current = record!;
       if (current.snapshot.result) {
         return current.snapshot.result.revision === result.revision ? 'published' : 'superseded';
       }
-      if (generationNumber(current.generation) !== this.currentGeneration()) return 'superseded';
+      const generation = this.currentGeneration();
+      if (
+        generationNumber(current.generation) !== generation ||
+        !this.recordCommit(identity, generation, manifest)
+      )
+        return 'superseded';
 
-      const currentJson = JSON.stringify(manifest);
-      if (currentJson === undefined)
-        throw new Error('Publication manifest is not JSON serializable');
-      this.ctx.storage.sql.exec('UPDATE state SET current = ? WHERE id = 1', currentJson);
       current.snapshot.phase = 'thumbnail';
       current.snapshot.version = nextVersion(current.snapshot.version);
       current.snapshot.updatedAt = lease.now;
@@ -1100,6 +1312,8 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
       await this.refreshAlarm(transaction, identity);
       return 'published';
     });
+    if (outcome === 'published') this.ctx.waitUntil(this.deliverCatalog(deckId, true));
+    return outcome;
   }
 
   async jobsFinish(leaseJson: string, updateJson: string): Promise<boolean> {
@@ -1250,6 +1464,8 @@ export class DeckVersions extends DurableObject<WorkerEnv> {
     await this.ctx.storage.transaction(async (transaction) => {
       await transaction.setAlarm(now + JOB_LEASE_MS);
     });
+
+    await this.deliverCatalog(deckId);
 
     const store: PublicationJobStore = createDeckBoundDurableObjectPublicationJobStore(
       this,

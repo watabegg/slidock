@@ -1,8 +1,30 @@
+import {
+  catalogPageFromRows,
+  catalogPageStart,
+  catalogProjectionForManifest,
+  compareStrings,
+  mergeCatalogProjection,
+} from '../dist/catalog.js';
+
 export function memoryOptions({ failPut, failBegin, failCommit } = {}) {
   const values = new Map();
   const current = new Map();
   const generations = new Map();
   const calls = [];
+  const ledger = new Set();
+  const projections = new Map();
+  const thumbnailReady = new Set();
+  const proofKey = (id, revision) => JSON.stringify([id, revision]);
+  const commit = (id, generation, manifest) => {
+    const projection = catalogProjectionForManifest(manifest, id, String(generation));
+    if (projection) {
+      const key = proofKey(id, projection.revision);
+      ledger.add(key);
+      projection.thumbnailReady = thumbnailReady.has(key);
+      projections.set(id, projection);
+    }
+    current.set(id, manifest);
+  };
   const options = {
     artifacts: {
       async put(key, body, metadata = {}) {
@@ -43,21 +65,38 @@ export function memoryOptions({ failPut, failBegin, failCommit } = {}) {
       async current(id) {
         return current.get(id) ?? null;
       },
-      async hasCommittedRevision() {
-        return true;
+      async hasCommittedRevision(id, revision) {
+        return ledger.has(proofKey(id, revision));
+      },
+      async markThumbnailReady(id, revision) {
+        const key = proofKey(id, revision);
+        if (!ledger.has(key)) return;
+        thumbnailReady.add(key);
+        const projection = projections.get(id);
+        if (projection?.revision === revision) projection.thumbnailReady = true;
       },
       async commit(id, token, manifest) {
         calls.push({ kind: 'commit', id, token });
         if (failCommit?.(id)) throw new Error('private commit failure');
         if (token !== `lease:${generations.get(id)}`) return false;
-        current.set(id, manifest);
+        commit(id, generations.get(id), manifest);
         return true;
       },
     },
     catalog: {
-      async upsert() {},
-      async listPage() {
-        return { projections: [] };
+      async upsert(projection) {
+        projections.set(
+          projection.deckId,
+          mergeCatalogProjection(projections.get(projection.deckId), projection),
+        );
+      },
+      async listPage(options) {
+        const start = catalogPageStart(options);
+        const rows = [...projections.values()]
+          .filter(({ deckId }) => deckId > start)
+          .sort((left, right) => compareStrings(left.deckId, right.deckId))
+          .slice(0, options.limit + 1);
+        return catalogPageFromRows(rows, options.limit);
       },
     },
     staticAssets: {
@@ -68,7 +107,7 @@ export function memoryOptions({ failPut, failBegin, failCommit } = {}) {
     profile: { digest: 'profile-digest' },
     allowLocalMutations: true,
   };
-  return { options, values, current, generations, calls };
+  return { options, values, current, generations, calls, commit };
 }
 
 export function compileResult(input) {

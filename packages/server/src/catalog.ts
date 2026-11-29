@@ -5,10 +5,33 @@ import type {
   PublicFrontmatter,
 } from '@slidock/protocol/contracts';
 import { WorkerError, type ErrorPhase } from './errors.js';
-import { isReleaseManifest, type ReleaseManifest } from './manifest.js';
-import type { ArtifactStore, HubServerOptions } from './ports.js';
+import { isRecord, isReleaseManifest, type ReleaseManifest } from './manifest.js';
+import type {
+  ArtifactStore,
+  CatalogDraft,
+  CatalogProjection,
+  CatalogStore,
+  HubServerOptions,
+  RuntimeProfile,
+} from './ports.js';
+import { catalogCursor, catalogPageStart, compareStrings, isDeckId } from './catalog-store.js';
+import { isCommitted, isRevision } from './publication-access.js';
+import type { NativeClickMetadata } from './compiler.js';
 
+export {
+  CATALOG_STORE_BYTE_LIMIT,
+  boundedCatalogPage,
+  catalogPageFromRows,
+  catalogPageStart,
+  compareStrings,
+  isDeckId,
+  mergeCatalogProjection,
+} from './catalog-store.js';
+
+export const NATIVE_UNSUPPORTED_REASON = 'This deck uses features the native player cannot render.';
 const MAX_PAGE_SIZE = 1000;
+const CATALOG_BYTE_LIMIT = 3 * 1024 * 1024;
+const encoder = new TextEncoder();
 const PUBLIC_FRONTMATTER_FIELDS = [
   'title',
   'subtitle',
@@ -50,7 +73,7 @@ export function parsePageOptions(url: URL): PageOptions {
   }
 
   const cursor = url.searchParams.get('cursor') ?? undefined;
-  if (cursor !== undefined && (cursor.length === 0 || cursor.length > 4096)) {
+  if (cursor !== undefined && (cursor.length === 0 || encoder.encode(cursor).length > 4096)) {
     throw new WorkerError(400, 'request', 'cursor is invalid');
   }
   return { limit, ...(cursor === undefined ? {} : { cursor }) };
@@ -100,7 +123,7 @@ export async function loadCurrentManifests(
         if (candidate.id !== id || !isRevision(candidate.revision)) {
           throw new WorkerError(500, phase, phaseFailureMessage(phase));
         }
-        return candidate;
+        return (await isCommitted(env.publications, id, candidate.revision)) ? candidate : null;
       }),
     );
     for (const result of batch) {
@@ -128,30 +151,114 @@ export async function readLegacyCatalogPage(
   };
 }
 
+export async function readFromCatalog<Page>(
+  env: HubServerOptions,
+  phase: 'catalog' | 'discovery',
+  read: (store: CatalogStore) => Promise<Page>,
+): Promise<Page> {
+  try {
+    const store = env.catalog ?? env.publications.catalog;
+    if (!store) throw new Error('Catalog store is unavailable');
+    return await read(store);
+  } catch {
+    throw new WorkerError(500, phase, phaseFailureMessage(phase));
+  }
+}
+
 export async function readCatalogPage(env: HubServerOptions, url: URL): Promise<CatalogPage> {
   const options = parsePageOptions(url);
-  const page = await readIndexPage(env.artifacts, options, 'catalog');
-  const manifests = await loadCurrentManifests(env, page.objects, 'catalog');
+  // Validate before crossing a provider boundary, where custom errors may lose their type.
+  catalogPageStart(options);
+  const page = await readFromCatalog(env, 'catalog', (store) => store.listPage(options));
   const decks: CatalogDeck[] = [];
-  for (let offset = 0; offset < manifests.length; offset += 6) {
-    const batch = await Promise.allSettled(
-      manifests.slice(offset, offset + 6).map((manifest) => toCatalogDeck(env, manifest)),
+  const categories = new Map<string, CatalogCategory>();
+  // Reserve room for the response envelope and the longest continuation cursor.
+  let size = 4200;
+  let cursor = page.cursor;
+  for (const projection of page.projections) {
+    const deck = projection.thumbnailReady
+      ? {
+          ...projection.deck,
+          thumbnail: { ...projection.deck.thumbnail, src: thumbnailSource(projection) },
+        }
+      : projection.deck;
+    const newCategories = categoriesForDecks([deck]).filter(({ id }) => !categories.has(id));
+    const extraSize = [deck, ...newCategories].reduce(
+      (sum, entry) => sum + encoder.encode(JSON.stringify(entry)).length + 1,
+      0,
     );
-    for (const result of batch) {
-      if (result.status === 'rejected') {
-        if (result.reason instanceof WorkerError) throw result.reason;
-        throw new WorkerError(500, 'catalog', 'Catalog could not be read');
-      }
-      decks.push(result.value);
+    if (size + extraSize > CATALOG_BYTE_LIMIT) {
+      if (decks.length === 0)
+        throw new WorkerError(500, 'catalog', 'A catalog entry exceeds the page size limit');
+      cursor = catalogCursor(decks.at(-1)!.id);
+      break;
+    }
+    size += extraSize;
+    decks.push(deck);
+    for (const category of newCategories) categories.set(category.id, category);
+  }
+  return {
+    schemaVersion: 1,
+    categories: [...categories.values()].sort((left, right) => compareStrings(left.id, right.id)),
+    decks,
+    ...(cursor === undefined ? {} : { cursor }),
+  };
+}
+
+export function thumbnailSource(
+  projection: Pick<CatalogProjection, 'deckId' | 'revision'>,
+): string {
+  return `/releases/${projection.deckId}/${projection.revision}/thumbnail.png`;
+}
+
+export function catalogProjectionForManifest(
+  manifest: unknown,
+  deckId: string,
+  generation: string,
+  profile?: RuntimeProfile,
+): CatalogProjection | undefined {
+  if (!isReleaseManifest(manifest) || manifest.id !== deckId || !isRevision(manifest.revision))
+    return undefined;
+  return {
+    deckId,
+    generation,
+    revision: manifest.revision,
+    deck: toCatalogDeck(manifest, profile),
+    thumbnailReady: false,
+    native: nativeCatalogMetadata(manifest.native, manifest.slides.length),
+  };
+}
+
+export async function backfillCatalogPage(env: HubServerOptions, cursor?: string) {
+  const store = env.publications;
+  if (!store.backfillCatalog)
+    throw new WorkerError(503, 'catalog', 'Catalog migration is unavailable');
+  // Each row may read object storage and cross a per-deck state boundary.
+  const page = await readIndexPage(env.artifacts, { limit: 10, cursor }, 'catalog');
+  const indexed: { deckId: string; revision: string; thumbnailReady: boolean }[] = [];
+  for (const manifest of await loadCurrentManifests(env, page.objects, 'catalog')) {
+    const projection = catalogProjectionForManifest(manifest, manifest.id, '0', env.profile)!;
+    const draft: CatalogDraft = {
+      deckId: projection.deckId,
+      revision: projection.revision,
+      deck: projection.deck,
+      native: projection.native,
+      thumbnailReady: (await env.artifacts.head(thumbnailSource(projection).slice(1))) !== null,
+    };
+    if (await store.backfillCatalog(draft)) {
+      indexed.push({
+        deckId: draft.deckId,
+        revision: draft.revision,
+        thumbnailReady: draft.thumbnailReady,
+      });
     }
   }
-  const result: CatalogPage = {
-    schemaVersion: 1,
-    categories: categoriesForDecks(decks),
-    decks,
+  return {
+    indexed,
+    scanned: page.objects.length,
+    skipped: page.objects.length - indexed.length,
+    cursor: page.cursor,
   };
-  if (page.cursor !== undefined) result.cursor = page.cursor;
-  return result;
 }
 
 export function categoriesForDecks(
@@ -175,18 +282,7 @@ export function categoriesForDecks(
   return [...categories.values()].sort((left, right) => compareStrings(left.id, right.id));
 }
 
-async function toCatalogDeck(
-  env: HubServerOptions,
-  manifest: ReleaseManifest,
-): Promise<CatalogDeck> {
-  const thumbnailKey = `releases/${manifest.id}/${manifest.revision}/thumbnail.png`;
-  let hasThumbnail: boolean;
-  try {
-    hasThumbnail = (await env.artifacts.head(thumbnailKey)) !== null;
-  } catch {
-    throw new WorkerError(500, 'catalog', 'Catalog could not be read');
-  }
-
+function toCatalogDeck(manifest: ReleaseManifest, profile?: RuntimeProfile): CatalogDeck {
   const frontmatter: PublicFrontmatter = {};
   for (const field of PUBLIC_FRONTMATTER_FIELDS) {
     const value = toPublicJson(manifest.frontmatter[field]);
@@ -203,13 +299,13 @@ async function toCatalogDeck(
     categoryPath,
     frontmatter,
     thumbnail: {
-      src: hasThumbnail ? `/${thumbnailKey}` : '/thumbnail-placeholder.svg',
+      src: '/thumbnail-placeholder.svg',
       width: 1200,
       height: 675,
     },
     runtimeVersion: nonEmpty(manifest.runtimeVersion) ?? '53.0.0',
-    theme: nonEmpty(manifest.theme) ?? nonEmpty(env.profile.theme) ?? '@slidev/theme-default',
-    profile: nonEmpty(manifest.profileDigest) ?? nonEmpty(env.profile.digest) ?? 'legacy',
+    theme: nonEmpty(manifest.theme) ?? nonEmpty(profile?.theme) ?? '@slidev/theme-default',
+    profile: nonEmpty(manifest.profileDigest) ?? nonEmpty(profile?.digest) ?? 'legacy',
   };
 }
 
@@ -219,24 +315,12 @@ function idFromIndexKey(key: string): string | null {
   return isDeckId(id) ? id : null;
 }
 
-export function isDeckId(value: string): boolean {
-  return /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/u.test(value);
-}
-
-function isRevision(value: string): boolean {
-  return /^[a-f0-9]{64}$/u.test(value);
-}
-
 function nonEmpty(value: string | undefined): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
 function phaseFailureMessage(phase: ErrorPhase): string {
   return phase === 'discovery' ? 'Deck discovery failed' : 'Catalog could not be read';
-}
-
-function compareStrings(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function toPublicJson(value: unknown, ancestors = new Set<object>()): JsonValue | undefined {
@@ -257,11 +341,36 @@ function toPublicJson(value: unknown, ancestors = new Set<object>()): JsonValue 
     return output;
   }
 
-  const output: Record<string, JsonValue> = {};
+  const output: Record<string, JsonValue> = Object.create(null) as Record<string, JsonValue>;
   for (const [key, entry] of Object.entries(value)) {
     if (PRIVATE_FRONTMATTER_KEY.test(key)) continue;
     const clean = toPublicJson(entry, branch);
     if (clean !== undefined) output[key] = clean;
   }
   return output;
+}
+
+function nativeCatalogMetadata(native: unknown, pageCount: number): NativeClickMetadata {
+  const clickTotals = readClickTotals(native, pageCount);
+  return clickTotals === null ? { unsupportedReason: NATIVE_UNSUPPORTED_REASON } : { clickTotals };
+}
+
+function readClickTotals(native: unknown, pageCount: number): number[] | null {
+  if (!isRecord(native) || 'unsupportedReason' in native || !Array.isArray(native.clickTotals)) {
+    return null;
+  }
+  if (native.clickTotals.length !== pageCount || pageCount === 0) return null;
+  const clickTotals: number[] = [];
+  for (const total of native.clickTotals as unknown[]) {
+    if (
+      typeof total !== 'number' ||
+      !Number.isSafeInteger(total) ||
+      total < 0 ||
+      total > 0xffff_ffff
+    ) {
+      return null;
+    }
+    clickTotals.push(total);
+  }
+  return clickTotals;
 }

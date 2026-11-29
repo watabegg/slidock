@@ -2,7 +2,7 @@ import { memoryOptions } from './support.mjs';
 const terminal = (s) => ['succeeded', 'partial', 'failed', 'superseded'].includes(s);
 export function jobOptions() {
   const fixture = memoryOptions();
-  const { options, current, generations } = fixture;
+  const { options, current, generations, commit } = fixture;
   const records = new Map();
   const key = ({ deckId, jobId }) => JSON.stringify([deckId, jobId]);
   const copy = (v) => (v == null ? v : structuredClone(v));
@@ -51,6 +51,7 @@ export function jobOptions() {
     r.snapshot.version++;
   }
   const publications = {
+    ...options.publications,
     async begin(deckId) {
       const n = (generations.get(deckId) ?? 0) + 1;
       generations.set(deckId, n);
@@ -60,12 +61,9 @@ export function jobOptions() {
     async current(deckId) {
       return copy(current.get(deckId) ?? null);
     },
-    async hasCommittedRevision() {
-      return true;
-    },
     async commit(deckId, token, manifest) {
       if (token !== `lease:${generations.get(deckId)}`) return false;
-      current.set(deckId, copy(manifest));
+      commit(deckId, generations.get(deckId), copy(manifest));
       return true;
     },
   };
@@ -129,7 +127,7 @@ export function jobOptions() {
       const r = owned(lease);
       if (!r) return 'lease_lost';
       if (r.generation !== `lease:${generations.get(lease.deckId)}`) return 'superseded';
-      current.set(lease.deckId, copy(manifest));
+      commit(lease.deckId, generations.get(lease.deckId), copy(manifest));
       r.snapshot.result = copy(result);
       r.snapshot.stages = copy(stages);
       touch(r, lease.now);

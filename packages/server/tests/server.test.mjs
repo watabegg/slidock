@@ -223,6 +223,11 @@ test('thumbnail upload preserves first image and optional rendering retains the 
   assert.equal((await created.json()).usedMs, 7);
   assert.equal(target.searchParams.get('revision'), release.manifest.revision);
   assert.equal(target.searchParams.get('labThumbnail'), 'true');
+  const catalog = await (await server.fetch(new Request('https://hub.test/catalog.json'))).json();
+  assert.equal(
+    catalog.decks[0].thumbnail.src,
+    `/releases/deck/${release.manifest.revision}/thumbnail.png`,
+  );
   const cached = await server.fetch(
     new Request('http://localhost/api/thumbnail/deck', { method: 'PUT', body: new Uint8Array() }),
   );
@@ -260,6 +265,8 @@ test('HTTP keeps upload PNG validation, unavailable rendering, and publish body 
     new Request('http://localhost/api/thumbnail/deck', { method: 'PUT', body: pngHeader() }),
   );
   assert.equal((await uploaded.json()).status, 'uploaded');
+  const catalog = await (await server.fetch(new Request('https://hub.test/catalog.json'))).json();
+  assert.match(catalog.decks[0].thumbnail.src, /^\/releases\/deck\//u);
   const tooLarge = await server.fetch(
     new Request('http://localhost/api/decks/deck', {
       method: 'POST',
@@ -332,4 +339,185 @@ test('published documents work with reserved category names while private files 
     (await server.fetch(new Request('http://localhost/_runtime/missing.js'))).status,
     404,
   );
+});
+
+function anonymousRoutes(manifest) {
+  const { id, revision, entry } = manifest;
+  const prefix = `/releases/${id}/${revision}`;
+  return [
+    [`/api/decks/${id}?revision=${revision}`, 'GET'],
+    [`${prefix}/manifest.json`, 'GET'],
+    [`${prefix}/1.js`, 'GET'],
+    [`${prefix}/1.css`, 'GET'],
+    [`${prefix}/assets/nested/icon.svg`, 'GET'],
+    [`${prefix}/thumbnail.png`, 'GET'],
+    [entry, 'GET'],
+    [entry, 'HEAD'],
+  ];
+}
+
+for (const outcome of ['false', 'throw']) {
+  test(`anonymous reads refuse artifacts written before commit returned ${outcome}`, async () => {
+    const fixture = memoryOptions();
+    const { options, values } = fixture;
+    const server = createHubServer(options);
+    const prior = await publishDeck(options, 'group/deck', { markdown: '# Prior' }, compileResult);
+    const commit = options.publications.commit;
+    options.publications.commit = async () => {
+      if (outcome === 'throw') throw new Error('private backend detail');
+      return false;
+    };
+    const rejected = [
+      {
+        id: 'group/deck',
+        input: { markdown: '# Candidate', assets: { 'nested/icon.svg': '<svg/>' } },
+      },
+      { id: 'group/fresh', input: { markdown: '# Fresh candidate' } },
+    ];
+    for (const { id, input } of rejected) {
+      const response = await server.fetch(
+        new Request(`http://localhost/api/decks/${id}`, {
+          method: 'POST',
+          body: JSON.stringify(input),
+        }),
+      );
+      assert.equal(response.status, outcome === 'throw' ? 500 : 409);
+      assert.doesNotMatch(await response.text(), /private backend detail/u);
+      const pendingKey = [...values.keys()].find(
+        (key) =>
+          key.startsWith(`releases/${id}/`) &&
+          key.endsWith('/manifest.json') &&
+          !key.includes(prior.manifest.revision),
+      );
+      const pending = JSON.parse(new TextDecoder().decode(values.get(pendingKey).bytes));
+      await options.artifacts.put(`releases/${id}/${pending.revision}/thumbnail.png`, pngHeader());
+
+      const get = options.artifacts.get;
+      options.artifacts.get = async () => assert.fail('Unproven release reached artifact storage');
+      try {
+        for (const [path, method] of anonymousRoutes(pending)) {
+          const denied = await server.fetch(new Request(`https://hub.test${path}`, { method }));
+          assert.equal(denied.status, 404, `${method} ${path}`);
+          assert.equal(denied.headers.get('cache-control'), 'no-store');
+        }
+        if (id === 'group/fresh') {
+          const denied = await server.fetch(new Request(`https://hub.test/${id}/1`));
+          assert.equal(denied.status, 404);
+          assert.equal(denied.headers.get('cache-control'), 'no-store');
+        }
+      } finally {
+        options.artifacts.get = get;
+      }
+    }
+
+    const observed = await (
+      await server.fetch(new Request('https://hub.test/catalog.json'))
+    ).json();
+    assert.deepEqual(
+      observed.decks.map((deck) => deck.revision),
+      [prior.manifest.revision],
+    );
+    const current = await (
+      await server.fetch(new Request('https://hub.test/api/decks/group/deck'))
+    ).json();
+    assert.equal(current.revision, prior.manifest.revision);
+
+    options.publications.commit = commit;
+    await publishDeck(options, 'group/deck', { markdown: '# Later' }, compileResult);
+    options.publications.commit = async () => false;
+    const failedReplay = await publishDeck(
+      options,
+      'group/deck',
+      { markdown: '# Prior' },
+      compileResult,
+    );
+    assert.equal(failedReplay.cached, true);
+    assert.equal(failedReplay.published, false);
+    for (const [path, method] of anonymousRoutes(prior.manifest).filter(
+      ([path]) => !path.endsWith('/thumbnail.png') && !path.includes('/assets/'),
+    )) {
+      assert.equal(
+        (await server.fetch(new Request(`https://hub.test${path}`, { method }))).status,
+        200,
+        path,
+      );
+    }
+  });
+}
+
+test('ledger failure is sanitized and all revision reads fail before touching artifacts', async () => {
+  const { options } = memoryOptions();
+  const { manifest } = await publishDeck(
+    options,
+    'group/deck',
+    { markdown: '# Current' },
+    compileResult,
+  );
+  const server = createHubServer(options);
+  options.publications.hasCommittedRevision = async () => {
+    throw new Error('private ledger detail');
+  };
+  options.artifacts.get = async () => assert.fail('Ledger failure reached artifact storage');
+  for (const [path, method] of [
+    ...anonymousRoutes(manifest),
+    ['/api/decks/group/deck', 'GET'],
+    ['/group/deck/1', 'GET'],
+    ['/group/deck/1', 'HEAD'],
+    ['/api/catalog', 'GET'],
+  ]) {
+    const response = await server.fetch(new Request(`https://hub.test${path}`, { method }));
+    assert.equal(response.status, 500, `${method} ${path}`);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.doesNotMatch(await response.text(), /private ledger detail/u);
+  }
+});
+
+test('unknown, wrong-deck and noncanonical release URLs cannot read stored bytes', async () => {
+  const { options } = memoryOptions();
+  const { manifest } = await publishDeck(
+    options,
+    'group/deck',
+    { markdown: '# Current' },
+    compileResult,
+  );
+  const otherRevision = 'b'.repeat(64);
+  const paths = [
+    `/releases/other/${manifest.revision}/1.js`,
+    `/releases/group/deck/${otherRevision}/1.js`,
+    `/releases/group%2Fdeck/${manifest.revision}/1.js`,
+    `/releases/group/deck/${manifest.revision}/nested/private.css`,
+    `/releases/group/deck/${manifest.revision}/assets/nested/${otherRevision}/assets/icon.svg`,
+  ];
+  for (const path of paths) await options.artifacts.put(path.slice(1), 'orphan bytes');
+  options.artifacts.get = async () => assert.fail('Invalid path reached artifact storage');
+  const server = createHubServer(options);
+  for (const path of paths) {
+    const response = await server.fetch(new Request(`https://hub.test${path}`));
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+});
+
+test('cached POST recovers catalog readiness and an old revision cannot change the current thumbnail', async () => {
+  const { options } = memoryOptions();
+  const id = 'deck';
+  const older = await publishDeck(options, id, { markdown: '# Older' }, compileResult);
+  const latest = await publishDeck(options, id, { markdown: '# Current' }, compileResult);
+  const server = createHubServer(options);
+  for (const { manifest } of [older, latest]) {
+    const path = `/releases/${id}/${manifest.revision}/thumbnail.png`;
+    await options.artifacts.put(path.slice(1), pngHeader());
+    const response = await server.fetch(
+      new Request(`http://localhost/api/thumbnail/${id}?revision=${manifest.revision}`, {
+        method: 'POST',
+      }),
+    );
+    assert.deepEqual(await response.json(), { status: 'cached', src: path });
+    const listing = await (await server.fetch(new Request('http://localhost/catalog.json'))).json();
+    assert.equal(listing.decks[0].revision, latest.manifest.revision);
+    assert.equal(
+      listing.decks[0].thumbnail.src,
+      manifest.revision === latest.manifest.revision ? path : '/thumbnail-placeholder.svg',
+    );
+  }
 });
