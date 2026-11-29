@@ -250,3 +250,48 @@ test('automatic cleanup claims require a deck scope and use deck-scoped RPCs', a
     },
   ]);
 });
+
+test('Cloudflare publication proofs stay scoped to their deck and catalog pages use one coordinator RPC', async () => {
+  const calls = [];
+  const options = createCloudflareOptions({
+    FILES: {},
+    VERSIONS: {
+      getByName(deck) {
+        return {
+          async hasCommittedRevision(deckId, revision) {
+            calls.push([deck, deckId, revision]);
+            if (deck === 'fails') throw new Error('unavailable');
+            return deck === 'published';
+          },
+        };
+      },
+    },
+    CATALOG: {
+      getByName(name) {
+        return {
+          async listPage(json) {
+            calls.push([name, JSON.parse(json)]);
+            return JSON.stringify({ projections: [], cursor: 'catalog-v1.next' });
+          },
+        };
+      },
+    },
+  });
+  const revision = 'a'.repeat(64);
+  assert.equal(await options.publications.hasCommittedRevision('published', revision), true);
+  assert.equal(await options.publications.hasCommittedRevision('other', revision), false);
+  await assert.rejects(
+    options.publications.hasCommittedRevision('fails', revision),
+    /unavailable/u,
+  );
+  assert.deepEqual(await options.catalog.listPage({ limit: 1000 }), {
+    projections: [],
+    cursor: 'catalog-v1.next',
+  });
+  assert.deepEqual(calls, [
+    ['published', 'published', revision],
+    ['other', 'other', revision],
+    ['fails', 'fails', revision],
+    ['catalog', { limit: 1000 }],
+  ]);
+});

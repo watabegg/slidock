@@ -105,7 +105,15 @@ databaseTest(
         }),
         true,
       );
-      const manifest = { revision, entry: '/index.html' };
+      const manifest = {
+        id: deckId,
+        revision,
+        title: 'Committed deck',
+        entry: '/index.html',
+        frontmatter: {},
+        warnings: [],
+        slides: [{ no: 1, frontmatter: {}, module: '/slide.js', css: '/slide.css' }],
+      };
       assert.equal(
         await secondStore.commitPublication(
           lease(deckId, job.snapshot.id, token),
@@ -116,6 +124,12 @@ databaseTest(
         'published',
       );
       assert.deepEqual(await firstStore.publications.current(deckId), manifest);
+      assert.equal(await firstStore.publications.hasCommittedRevision(deckId, revision), true);
+      const list = await firstStore.publications.catalog.listPage({ limit: 1000 });
+      assert.equal(
+        list.projections.find((projection) => projection.deckId === deckId).revision,
+        revision,
+      );
       const persisted = await firstStore.get({ deckId, jobId: job.snapshot.id });
       assert.deepEqual(persisted.snapshot.result, jobResult());
       assert.deepEqual(persisted.preparedManifest, prepared);

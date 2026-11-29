@@ -12,10 +12,15 @@
   },
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "slidev-workers-poc" }],
   "durable_objects": {
-    // DeckVersions keeps migration v1; publication jobs add an internal SQLite schema marker.
-    "bindings": [{ "name": "VERSIONS", "class_name": "DeckVersions" }],
+    "bindings": [
+      { "name": "VERSIONS", "class_name": "DeckVersions" },
+      { "name": "CATALOG", "class_name": "CatalogIndex" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DeckVersions"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["DeckVersions"] },
+    { "tag": "v2", "new_sqlite_classes": ["CatalogIndex"] },
+  ],
   "vars": {
     "HUB_JOBS_ENABLED": "true",
     "LOCAL_MUTATIONS": "false",

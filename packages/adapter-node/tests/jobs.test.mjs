@@ -230,7 +230,15 @@ test('publication commit stores current and the published result atomically for 
     }),
     true,
   );
-  const manifest = { revision, entry: '/index.html' };
+  const manifest = {
+    id: job.snapshot.deckId,
+    revision,
+    title: 'Committed deck',
+    entry: '/index.html',
+    frontmatter: {},
+    warnings: [],
+    slides: [{ no: 1, frontmatter: {}, module: '/slide.js', css: '/slide.css' }],
+  };
   assert.equal(
     await store.commitPublication(
       lease(job.snapshot.deckId, job.snapshot.id, token),
@@ -241,6 +249,11 @@ test('publication commit stores current and the published result atomically for 
     'published',
   );
   assert.deepEqual(await store.publications.current(job.snapshot.deckId), manifest);
+  assert.equal(await store.publications.hasCommittedRevision(job.snapshot.deckId, revision), true);
+  assert.equal(
+    (await store.publications.catalog.listPage({ limit: 1 })).projections[0].revision,
+    revision,
+  );
   const recovered = await store.get({ deckId: job.snapshot.deckId, jobId: job.snapshot.id });
   assert.deepEqual(recovered.snapshot.result, result());
   assert.deepEqual(recovered.preparedManifest, prepared);

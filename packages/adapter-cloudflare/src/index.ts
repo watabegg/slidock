@@ -12,11 +12,26 @@ import type { DeckVersionsCoordinator } from './publication-jobs.js';
 
 export type { BrowserRunBinding, ScreenshotOptions } from './types.js';
 
-export function createDurableObjectCatalogStore(): CatalogStore {
+export interface CatalogCoordinator extends Rpc.DurableObjectBranded {
+  upsert(projectionJson: string): Promise<void>;
+  listPage(optionsJson: string): Promise<string>;
+  listNativePage(optionsJson: string): Promise<string>;
+}
+
+type CatalogNamespace = Pick<DurableObjectNamespace<CatalogCoordinator>, 'getByName'>;
+
+export function createDurableObjectCatalogStore(namespace: CatalogNamespace): CatalogStore {
   return {
-    async upsert() {},
-    async listPage() {
-      return { projections: [] };
+    async upsert(projection) {
+      await namespace.getByName('catalog').upsert(JSON.stringify(projection));
+    },
+    async listPage(options) {
+      const page = await namespace.getByName('catalog').listPage(JSON.stringify(options));
+      return JSON.parse(page) as Awaited<ReturnType<CatalogStore['listPage']>>;
+    },
+    async listNativePage(options) {
+      const page = await namespace.getByName('catalog').listNativePage(JSON.stringify(options));
+      return JSON.parse(page) as Awaited<ReturnType<NonNullable<CatalogStore['listNativePage']>>>;
     },
   };
 }
@@ -32,6 +47,7 @@ export {
 export interface CloudflareBindings {
   FILES: R2Bucket;
   VERSIONS: Pick<DurableObjectNamespace<DeckVersionsCoordinator>, 'getByName'>;
+  CATALOG?: CatalogNamespace;
   STATIC: { fetch(request: Request): Promise<Response> };
   PROFILE_DIGEST: string;
   LOCAL_MUTATIONS?: string;
@@ -95,6 +111,7 @@ export function createCloudflareOptions(env: CloudflareBindings): HubServerOptio
   return {
     artifacts: createR2ArtifactStore(env.FILES),
     jobs,
+    ...(env.CATALOG ? { catalog: createDurableObjectCatalogStore(env.CATALOG) } : {}),
     publications: jobs.publications,
     onJobEvent: (event) => console.log(JSON.stringify(event)),
     ...(env.HUB_JOBS_ENABLED === undefined ? {} : { jobsEnabled: env.HUB_JOBS_ENABLED === 'true' }),

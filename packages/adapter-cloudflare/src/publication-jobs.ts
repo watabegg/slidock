@@ -13,6 +13,9 @@ import type {
 export interface DeckVersionsCoordinator extends Rpc.DurableObjectBranded {
   begin(deckId?: string): Promise<number>;
   current(deckId?: string): Promise<object | null>;
+  hasCommittedRevision(deckId: string, revision: string): Promise<boolean>;
+  markThumbnailReady(deckId: string, revision: string): Promise<void>;
+  backfillCatalog(projectionJson: string): Promise<boolean>;
   commit(generation: number, manifest: object, deckId?: string): Promise<boolean>;
   jobsSubmit(jobJson: string): Promise<string>;
   jobsGet(identityJson: string): Promise<string | null>;
@@ -38,6 +41,9 @@ export interface DeckVersionsCoordinator extends Rpc.DurableObjectBranded {
 type DeckVersionsMethodName =
   | 'begin'
   | 'current'
+  | 'hasCommittedRevision'
+  | 'markThumbnailReady'
+  | 'backfillCatalog'
   | 'commit'
   | 'jobsSubmit'
   | 'jobsGet'
@@ -104,6 +110,9 @@ function directStub(stub: DeckVersionsRpc): DeckVersionsDirect {
       return await stub.current(deckId);
     },
     commit: (generation, manifest, deckId) => stub.commit(generation, manifest, deckId),
+    hasCommittedRevision: (deckId, revision) => stub.hasCommittedRevision(deckId, revision),
+    markThumbnailReady: (deckId, revision) => stub.markThumbnailReady(deckId, revision),
+    backfillCatalog: (projection) => stub.backfillCatalog(projection),
     jobsSubmit: (jobJson) => stub.jobsSubmit(jobJson),
     async jobsGet(identityJson) {
       const value = await stub.jobsGet(identityJson);
@@ -180,8 +189,14 @@ function storeForDeck(rpcForDeck: RpcForDeck): PublicationJobStore {
     current(deckId) {
       return rpcForDeck(requireDeckId(deckId)).current(deckId);
     },
-    async hasCommittedRevision() {
-      return true;
+    hasCommittedRevision(deckId, revision) {
+      return rpcForDeck(requireDeckId(deckId)).hasCommittedRevision(deckId, revision);
+    },
+    markThumbnailReady(deckId, revision) {
+      return rpcForDeck(requireDeckId(deckId)).markThumbnailReady(deckId, revision);
+    },
+    backfillCatalog(projection) {
+      return rpcForDeck(requireDeckId(projection.deckId)).backfillCatalog(toRpc(projection));
     },
     async commit(deckId, token, manifest) {
       // DO generations are numbers. Reject alternate encodings rather than letting

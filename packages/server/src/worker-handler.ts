@@ -1,5 +1,11 @@
 import { handlePublicationJobRequest } from './jobs/service.js';
-import { readCatalogPage, readLegacyCatalogPage, isDeckId } from './catalog.js';
+import {
+  readCatalogPage,
+  readLegacyCatalogPage,
+  backfillCatalogPage,
+  isDeckId,
+  parsePageOptions,
+} from './catalog.js';
 import { deckDocumentCsp } from './csp.js';
 import { errorResponse, WorkerError } from './errors.js';
 import { isReleaseManifest, type ReleaseManifest } from './manifest.js';
@@ -14,8 +20,10 @@ import {
 import { ThumbnailError, validatePng, captureAndStoreThumbnail } from './thumbnail.js';
 import type { ArtifactObject, HubServerOptions } from './ports.js';
 import { readRuntimeFile } from './runtime.js';
+import { isCommitted, isRevision } from './publication-access.js';
 
-const REVISION_PATTERN = /^[a-f0-9]{64}$/u;
+const RELEASE_FILE =
+  /^(?:manifest\.json|thumbnail\.png|[1-9][0-9]*\.(?:js|css)|assets\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.(?:svg|txt|css))$/u;
 const encoder = new TextEncoder();
 const THUMBNAIL_PLACEHOLDER =
   '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="#20242b"/><path d="M475 390h250l-125-155z" fill="#727b88"/><circle cx="525" cy="280" r="25" fill="#727b88"/><text x="600" y="455" fill="#c7cbd2" font-family="sans-serif" font-size="24" text-anchor="middle">Thumbnail unavailable</text></svg>';
@@ -86,6 +94,19 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
     return handleThumbnailRoute(request, url, env, url.pathname.slice(thumbnailPrefix.length));
   }
 
+  if (url.pathname === '/api/publication-index') {
+    if (request.method !== 'POST') return methodNotAllowed('POST');
+    await verifyMutationAuthorization(request, env);
+    const { cursor } = parsePageOptions(url);
+    return json(await backfillCatalogPage(env, cursor));
+  }
+
+  if (url.pathname.startsWith('/releases/') && request.method === 'GET') {
+    const key = url.pathname.slice(1);
+    const target = releaseTarget(key);
+    if (target) return readRelease(env, key, target.deckId, target.revision);
+  }
+
   const documentRoute = url.pathname.match(/^\/(.+)\/([1-9][0-9]*)\/?$/u);
   if (documentRoute && (request.method === 'GET' || request.method === 'HEAD')) {
     const id = decodeId(documentRoute[1]);
@@ -93,7 +114,10 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
     if (isDeckId(id) && Number.isSafeInteger(page)) {
       const manifest = await fetchManifest(env, id, url.searchParams.get('revision') ?? undefined);
       if (!manifest || !manifest.slides.some((slide) => slide.no === page)) {
-        return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
+        return new Response(request.method === 'HEAD' ? null : 'Not found', {
+          status: 404,
+          headers: { 'cache-control': 'no-store' },
+        });
       }
       if (manifest.runtimeId !== undefined) {
         const object = await readRuntimeFile(env.artifacts, manifest.runtimeId, 'index.html');
@@ -110,7 +134,7 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         });
-        setDeckDocumentCsp(headers, html);
+        await setDeckDocumentCsp(headers, html);
         return new Response(request.method === 'HEAD' ? null : body, { headers });
       }
       // Deck category names may match provider-reserved directories. Serve the
@@ -118,7 +142,11 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
       // and revision query that the browser's runtime uses to select the deck.
       const entryUrl = new URL(request.url);
       entryUrl.pathname = '/index.html';
-      let response = await fetchStaticContent(new Request(entryUrl, request), env);
+      const documentRequest =
+        request.method === 'HEAD'
+          ? new Request(entryUrl, { headers: request.headers })
+          : new Request(entryUrl, request);
+      let response = await fetchStaticContent(documentRequest, env);
       if (
         response.ok &&
         response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() === 'text/html'
@@ -127,14 +155,13 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
         headers.set('cache-control', 'no-store');
         headers.delete('content-length');
         headers.delete('etag');
-        const html = request.method === 'HEAD' ? '' : await response.text();
-        setDeckDocumentCsp(headers, html);
+        const html = await response.text();
+        await setDeckDocumentCsp(headers, html);
         const base = /<base(?:\s|>)/iu.test(html) ? '' : '<base href="/">';
         const body = html.replace(
           /(<head(?:\s[^>]*)?>)/iu,
           `$1${base}<meta name="hub-revision" content="${manifest.revision}">`,
         );
-        if (request.method === 'HEAD') await response.body?.cancel();
         response = new Response(request.method === 'HEAD' ? null : body, {
           status: response.status,
           statusText: response.statusText,
@@ -165,10 +192,6 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
     return new Response(request.method === 'HEAD' ? null : object.body, { headers });
   }
 
-  if (url.pathname.startsWith('/releases/') && request.method === 'GET') {
-    return readRelease(request, env, url.pathname.slice(1));
-  }
-
   if (
     ['/api', '/releases', '/private', '/index'].some(
       (prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`),
@@ -180,10 +203,39 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
   return fetchStaticContent(request, env);
 }
 
-function setDeckDocumentCsp(headers: Headers, _runtimeHtml: string): void {
-  // Hashes will come from the trusted runtime HTML used for this response.
-  const csp = deckDocumentCsp([]);
+async function setDeckDocumentCsp(headers: Headers, runtimeHtml: string): Promise<void> {
+  const scripts = [
+    ...runtimeHtml.matchAll(/<script\b((?:"[^"]*"|'[^']*'|[^'">])*)>([\s\S]*?)<\/script\s*>/giu),
+  ];
+  const hashes = await Promise.all(
+    scripts.flatMap(([, attributes, body]) => {
+      const names = [...attributes.matchAll(/([^\s=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s]+))?/gu)];
+      if (names.some(([, name]) => name.toLowerCase() === 'src')) return [];
+      const source = body.replace(/\r\n?/gu, '\n');
+      return [
+        crypto.subtle
+          .digest('SHA-256', encoder.encode(source))
+          .then((digest) => btoa(String.fromCharCode(...new Uint8Array(digest)))),
+      ];
+    }),
+  );
+  const csp = deckDocumentCsp(hashes);
   if (csp !== null) headers.set('content-security-policy', csp);
+}
+
+function releaseTarget(key: string): { deckId: string; revision: string } | undefined {
+  const parts = key.split('/');
+  let target: { deckId: string; revision: string } | undefined;
+  for (let i = 2; i < parts.length - 1; i++) {
+    const revision = parts[i];
+    if (!isRevision(revision) || !RELEASE_FILE.test(parts.slice(i + 1).join('/'))) continue;
+    const deckId = parts.slice(1, i).join('/');
+    if (!isDeckId(deckId)) continue;
+    // An asset path can contain a hash-shaped segment. Ambiguity cannot prove ownership.
+    if (target) return undefined;
+    target = { deckId, revision };
+  }
+  return target;
 }
 
 async function fetchStaticContent(request: Request, env: HubServerOptions): Promise<Response> {
@@ -243,10 +295,16 @@ async function handleThumbnailRoute(
   const manifest = await fetchManifest(env, id, url.searchParams.get('revision') ?? undefined);
   if (!manifest) return json({ error: 'Deck not found' }, 404);
   const key = `releases/${id}/${manifest.revision}/thumbnail.png`;
+  let existing;
   try {
-    if (await env.artifacts.head(key)) return json({ status: 'cached', src: `/${key}` });
+    existing = await env.artifacts.head(key);
   } catch {
     throw new WorkerError(500, 'storage', 'Could not read thumbnail metadata');
+  }
+
+  if (existing) {
+    await env.publications.markThumbnailReady?.(id, manifest.revision);
+    return json({ status: 'cached', src: `/${key}` });
   }
 
   if (request.method === 'PUT') {
@@ -267,6 +325,7 @@ async function handleThumbnailRoute(
     } catch {
       throw new WorkerError(500, 'storage', 'Could not store the thumbnail');
     }
+    await env.publications.markThumbnailReady?.(id, manifest.revision);
     return json({ status: 'uploaded', src: `/${key}` });
   }
 
@@ -310,7 +369,7 @@ async function fetchManifest(
   revision: string | undefined,
 ): Promise<ReleaseManifest | null> {
   if (revision !== undefined) {
-    if (!REVISION_PATTERN.test(revision)) return null;
+    if (!isRevision(revision) || !(await isCommitted(env.publications, id, revision))) return null;
     const value = await readJson(env.artifacts, `releases/${id}/${revision}/manifest.json`);
     if (value === null) return null;
     return requireManifest(value, id, revision, 'storage');
@@ -322,7 +381,9 @@ async function fetchManifest(
   } catch {
     throw new WorkerError(500, 'commit', 'Could not read the current publication');
   }
-  return current === null ? null : requireManifest(current, id, undefined, 'commit');
+  if (current === null) return null;
+  const manifest = requireManifest(current, id, undefined, 'commit');
+  return (await isCommitted(env.publications, id, manifest.revision)) ? manifest : null;
 }
 
 function requireManifest(
@@ -335,7 +396,7 @@ function requireManifest(
     !isReleaseManifest(value) ||
     value.id !== id ||
     (revision !== undefined && value.revision !== revision) ||
-    !REVISION_PATTERN.test(value.revision)
+    !isRevision(value.revision)
   ) {
     throw new WorkerError(500, phase, 'Publication metadata is invalid');
   }
@@ -343,10 +404,14 @@ function requireManifest(
 }
 
 async function readRelease(
-  request: Request,
   env: HubServerOptions,
   key: string,
+  deckId: string,
+  revision: string,
 ): Promise<Response> {
+  if (!(await isCommitted(env.publications, deckId, revision))) {
+    return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
+  }
   let object: ArtifactObject | null;
   try {
     object = await env.artifacts.get(key);
@@ -362,7 +427,7 @@ async function readRelease(
   });
   if (object.contentType) headers.set('content-type', object.contentType);
   if (object.etag) headers.set('etag', object.etag);
-  return new Response(request.method === 'HEAD' ? null : object.body, { headers });
+  return new Response(object.body, { headers });
 }
 
 async function verifyMutationAuthorization(request: Request, env: HubServerOptions): Promise<void> {

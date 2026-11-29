@@ -26,6 +26,11 @@ import type {
 import type { ReleaseManifest } from '@slidock/server';
 import { JOB_CLEANUP_INTERVAL_MS } from '@slidock/server';
 import type { Pool, PoolClient } from 'pg';
+import {
+  commitPostgresPublication,
+  createPostgresPublicationStore,
+  withTransaction,
+} from './publication-store.js';
 
 export const POSTGRES_PUBLICATION_JOBS_SCHEMA = `
 CREATE TABLE IF NOT EXISTS hub_publication_jobs (
@@ -415,25 +420,6 @@ async function insertRecord(
   return mapRecord(row);
 }
 
-async function withTransaction<T>(pool: Pool, run: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await run(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    try {
-      await client.query('ROLLBACK');
-    } catch {
-      /* The original transaction error is more useful. */
-    }
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
 async function lockDeck(client: PoolClient, deckId: string): Promise<string> {
   await client.query(
     `INSERT INTO hub_publications (deck_id, generation, current_manifest)
@@ -602,6 +588,7 @@ export function createPostgresPublicationJobStore(options: { pool: Pool }): Publ
     },
   };
   const publications = {
+    ...createPostgresPublicationStore({ pool }),
     async begin(deckId: string): Promise<string> {
       return withTransaction(pool, async (client) => {
         await lockDeck(client, deckId);
@@ -610,30 +597,6 @@ export function createPostgresPublicationJobStore(options: { pool: Pool }): Publ
         await supersedeUnpublished(client, deckId, generation, now);
         return generation;
       });
-    },
-    async current(deckId: string): Promise<unknown | null> {
-      const result = await pool.query<{ current_manifest: unknown | null }>(
-        'SELECT current_manifest FROM hub_publications WHERE deck_id = $1',
-        [deckId],
-      );
-      return result.rows[0]?.current_manifest ?? null;
-    },
-    async hasCommittedRevision() {
-      return true;
-    },
-    async commit(deckId: string, token: string, manifest: unknown): Promise<boolean> {
-      if (!/^(0|[1-9]\d*)$/u.test(token)) return false;
-      try {
-        if (BigInt(token) > 9_223_372_036_854_775_807n) return false;
-      } catch {
-        return false;
-      }
-      const result = await pool.query(
-        `UPDATE hub_publications SET current_manifest = $3::jsonb
-         WHERE deck_id = $1 AND generation = $2::bigint`,
-        [deckId, token, JSON.stringify(manifest)],
-      );
-      return result.rowCount === 1;
     },
   };
 
@@ -944,12 +907,13 @@ export function createPostgresPublicationJobStore(options: { pool: Pool }): Publ
           return 'superseded';
         }
         if (!leaseMatches(record, lease)) return 'lease_lost';
-        const published = await client.query(
-          `UPDATE hub_publications SET current_manifest = $3::jsonb
-           WHERE deck_id = $1 AND generation = $2::bigint`,
-          [lease.deckId, generation, JSON.stringify(manifest)],
-        );
-        if (published.rowCount !== 1) return 'superseded';
+        if (
+          manifest.revision !== result.revision ||
+          (manifest.id !== undefined && manifest.id !== lease.deckId)
+        )
+          throw new Error('Publication commit does not match its deck or result revision');
+        if (!(await commitPostgresPublication(client, lease.deckId, generation, manifest)))
+          return 'superseded';
         const updated = await client.query(
           `UPDATE hub_publication_jobs
            SET phase = 'thumbnail', result = $4::jsonb, stages = $5::jsonb,

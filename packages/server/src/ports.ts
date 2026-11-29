@@ -31,12 +31,18 @@ export interface ArtifactStore {
   }): Promise<{ keys: string[]; cursor?: string }>;
 }
 export interface PublicationStore {
+  /** Read side of the catalog maintained by publication commits. */
+  readonly catalog?: CatalogStore;
   /** Linearizable per deck. Does not change the current manifest. */
   begin(deckId: string): Promise<string>;
   current(deckId: string): Promise<unknown | null>;
   /** The publication ledger must prove that this revision committed for the given deck. */
   hasCommittedRevision(deckId: string, revision: string): Promise<boolean>;
-  /** Only the most recently begun token can commit. Repeated same-token commits may succeed. */
+  /** Record a stored immutable thumbnail and update the projection only if its revision is current. */
+  markThumbnailReady?(deckId: string, revision: string): Promise<void>;
+  /** Seed a projection only while its revision still matches the authoritative current. */
+  backfillCatalog?(projection: CatalogDraft): Promise<boolean>;
+  /** Only the newest token can atomically commit current, the revision ledger and catalog state. */
   commit(deckId: string, token: string, manifest: unknown): Promise<boolean>;
 }
 export interface CatalogProjection {
@@ -47,12 +53,25 @@ export interface CatalogProjection {
   thumbnailReady: boolean;
   native?: NativeClickMetadata;
 }
+export type CatalogDraft = Omit<CatalogProjection, 'generation'>;
+
+export type NativeCatalogProjection = Pick<CatalogProjection, 'deckId' | 'revision' | 'native'>;
+
+export interface CatalogListOptions {
+  limit: number;
+  cursor?: string;
+}
+
+export interface CatalogPageResult<Projection> {
+  projections: Projection[];
+  cursor?: string;
+}
+
 export interface CatalogStore {
   upsert(projection: CatalogProjection): Promise<void>;
-  listPage(options: { limit: number; cursor?: string }): Promise<{
-    projections: CatalogProjection[];
-    cursor?: string;
-  }>;
+  listPage(options: CatalogListOptions): Promise<CatalogPageResult<CatalogProjection>>;
+  /** Compact read for registries that can include up to 1000 decks and need only playback metadata. */
+  listNativePage?(options: CatalogListOptions): Promise<CatalogPageResult<NativeCatalogProjection>>;
 }
 export interface RuntimeProfile {
   digest: string;
