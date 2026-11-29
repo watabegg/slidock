@@ -48,6 +48,14 @@ slidock publish --id ID --source PATH [--assets PATH] [--origin URL] [--headers-
 
 ただし、capabilities のリダイレクトや 404 以外の HTTP エラー、認証失敗、ネットワーク障害、および不正な capability 応答が発生した場合はフォールバックせず、エラーとして処理を中断します。
 
+#### 公開入力の上限とコンパイル方針
+
+同期公開と非同期の公開ジョブのいずれも、アセット数が上限（最大 `128` 件、空コンテンツのファイルを含む）を超える場合や、アセット名が上限（ディレクトリと拡張子を含む相対 ASCII パス全体で UTF-8 `240` バイト）を超える場合は、世代予約やストレージへの書き込みを行う前にリクエストフェーズの `HTTP 400` で拒否します。また、既存の JSON ペイロード最大 `512 KiB`、スライド最大 `100` 枚（同期公開時はアーカイブ準備後のコンパイル時、公開ジョブ時は受付時に検証）、許可拡張子（`.svg`・`.txt`・`.css`）の制限も適用されます。
+
+コンパイル方針として、信頼された作成者が記述する Vue の式・ディレクティブ・コンポーネントは許可されています。一方で、生の `<script>`・`<object>`・`<embed>`、大文字小文字を区別しない静的な `on*` 属性、`srcdoc` 属性、および危険な URL スキームが含まれる場合はコンパイル時に拒否され、問題が検出されたスライド番号が示されます。配信時のデッキ HTML に適用される Content Security Policy（CSP）の詳細は、[platforms.md](platforms.md) の該当セクションを参照してください。
+
+また、`native-click-metadata-v2`（`REVISION_METADATA_VERSION`・`COMPILER_CONTRACT_VERSION`）とコンパイラポリシーバージョン 2 のソルト変更により、旧コンパイラ向けにキューへ積まれていた非互換のジョブは `RUNTIME_CHANGED` エラーになる場合があります。アップグレードを実施する前に、キューに滞留している既存の公開ジョブをすべて完了させてください。
+
 #### 受付票（receipt）によるジョブ追跡と再送
 非同期ジョブを投入する際、ネットワーク切断や予期せぬ中断が発生しても安全に追跡や再送を行えるよう、CLI は送信前に UUIDv4 形式のジョブ ID と 32 バイトの閲覧トークン（view token）を自動生成します。
 
@@ -239,6 +247,14 @@ CLI が受け付け応答から生成する確認リンクは、以下の形式�
 
 公開の確定（commit）とジョブ状態を同一のトランザクションで更新できる永続化境界を設けることで、両者がアトミックに結合され、世代の不整合を防ぎます。単にデータベースの接続情報（credentials）を共有するだけでは、この原子性は保証されません。カスタムアダプターを実装する場合も、公開コミットとジョブ遷移が同じトランザクションに参加するストアが必要です。Webhook や Cloudflare R2 のイベント通知キューはジョブ受付時の検証や重複排除（冪等性）の仕組みを代替しません。プロバイダー固有のアップロードや通知フローを増やさず、既存の公開ストアと起床機構を使う理由は[設計判断](../DECISIONS.md)に記録しています。
 
+### 台帳・カタログ導入時の移行
+
+公開台帳およびカタログインデックスを導入するアップグレードでは、必ず全体の移行手順（[platforms.md の「既存環境の移行（公開台帳・カタログ）」](platforms.md#既存環境の移行公開台帳カタログ)）に沿って作業を実施してください。PostgreSQL データベースには、`002`〜`006` のマイグレーション（特に `005-publication-revisions.sql` と `006-catalog-index.sql`）を新しいサービスを起動する前に適用しておく必要があります。
+
+新規公開の停止においては、`HUB_JOBS_ENABLED=false` を設定しても同期公開リクエストは停止しません。同期公開の受付も別途停止したうえで進行中の処理をすべて完了させ、環境変数 `PUBLISH_TOKEN` を設定した状態で移行スクリプトを実行してください。スクリプトが成功した後は、出力に含まれる `scanned`・`skipped`・`indexed` の各件数と `digest` を確認し、期待する現行公開の一覧と一致することを必ず照合します。
+
+Cloudflare 環境でのスキーマバージョン `5` への更新、`v2` バインディングの追加、および結果整合性に関する注意点は、Workers 側の移行セクション（「既存環境の移行」）を参照してください。移行後も証明済みの公開履歴は維持され、ジョブ結果のクリーンアップ処理によってコミット済みの証明記録が削除されることはありません。一方、証明記録のない過去の公開への参照は `404` 応答を返します。
+
 ### Node.js 環境での運用
 Node.js 環境で `apps/slidock-server` を運用する場合、利用するデータストアによって役割と起動構成が異なります。サーバー配置やコンテナ運用の詳細な手順は[platforms.md](platforms.md)、CLI の共通仕様は[cli.md](cli.md)を参照してください。
 
@@ -247,13 +263,13 @@ Node.js 環境で `apps/slidock-server` を運用する場合、利用するデ�
 
 #### PostgreSQL 構成
 本番環境での永続化には PostgreSQL を使用します。環境変数に `HUB_PUBLICATIONS=postgres` および接続先を示す `HUB_DATABASE_URL` を指定します。
-- **マイグレーションの事前適用**: サービスを開始する前に、既存の `hub_publications` テーブルを用意した上で、追加マイグレーション [`002-publication-jobs.sql`](../../packages/state-postgres/migrations/002-publication-jobs.sql)、[`003-job-retention.sql`](../../packages/state-postgres/migrations/003-job-retention.sql)、[`004-job-cleanup-schedule.sql`](../../packages/state-postgres/migrations/004-job-cleanup-schedule.sql) を順に適用します。`HUB_DATABASE_INIT=true` で Node アプリを起動し、ジョブストアが構成されている場合は基底 publication schema と job schema の両方が初期化されます。本番テンプレートは `HUB_DATABASE_INIT=false` のため、事前のデータベース初期化は運用者が行います。
+- **マイグレーションの事前適用**: サービスを開始する前に、既存の `hub_publications` テーブルを用意した上で、追加マイグレーション [`002-publication-jobs.sql`](../../packages/state-postgres/migrations/002-publication-jobs.sql)、[`003-job-retention.sql`](../../packages/state-postgres/migrations/003-job-retention.sql)、[`004-job-cleanup-schedule.sql`](../../packages/state-postgres/migrations/004-job-cleanup-schedule.sql)、[`005-publication-revisions.sql`](../../packages/state-postgres/migrations/005-publication-revisions.sql)、[`006-catalog-index.sql`](../../packages/state-postgres/migrations/006-catalog-index.sql) を順に適用します。`HUB_DATABASE_INIT=true` で Node アプリを起動し、ジョブストアが構成されている場合は基底 publication schema と job schema の両方が初期化されます。本番テンプレートは `HUB_DATABASE_INIT=false` のため、事前のデータベース初期化は運用者が行います。
 - **プロセスの分離**: API プロセス（`start.ts`）とワーカープロセス（`node dist/worker.js`）を別プロセスとして起動します。両プロセスは同一の PostgreSQL データベースと成果物ストア（ArtifactStore）を共有します。API プロセス単体では PostgreSQL ジョブを処理しません。
 - **並列処理数**: ワーカープロセスの既定の並列数は 2 です。
 - **新規受付の停止とドレイン**: `HUB_JOBS_ENABLED=false` を設定すると、新規ジョブの受付を停止しつつ、すでに保存されているジョブの処理（ドレイン）を継続できます。なお、`HUB_JOBS_ENABLED=false` の状態であってもストア自体は構成されます。
 
 ### Cloudflare Workers 環境での運用
-Cloudflare Workers 環境では、既存の `DeckVersions` Durable Object の SQLite トランザクション内で公開状態とジョブを扱い、Durable Object のアラームでワーカーを起床させます。クラス名と Wrangler migration v1 は維持し、内部 SQLite スキーマを v4 に進めます。v4 初期化後は旧 v3 schema を前提とする Worker code に戻せません。無停止移行や rollback は検証されていません。既存 alarm は公開処理後に自動クリーンアップも試行します。
+Cloudflare Workers 環境では、既存の `DeckVersions` Durable Object の SQLite トランザクション内で公開状態とジョブを扱い、Durable Object のアラームでワーカーを起床させます。`DeckVersions` と Wrangler migration v1 は維持し、migration v2 で `CatalogIndex`（`CATALOG`）を追加します。`DeckVersions` の内部 SQLite スキーマは v5 となり、初期化後は v4 以前しか扱えない旧コードへ戻せません。無停止移行や rollback は検証されていません。既存 alarm は公開処理後に自動クリーンアップも試行します。
 
 新規ジョブの受付制御には、環境変数または Wrangler の設定変数 `HUB_JOBS_ENABLED` をトグルとして使用し、新規受付の可否を切り替えます。Cloudflare 環境および Wrangler の固有設定の詳細は[workers.md](workers.md)を参照してください。
 
