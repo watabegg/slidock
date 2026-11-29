@@ -3,53 +3,48 @@ use serde::{Deserialize, Serialize};
 use slive_core::{Controller, Deck, NoteMap};
 use std::{
     collections::HashMap,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
 };
 
 #[derive(Debug)]
 pub struct ConfigWriteLock {
-    path: PathBuf,
-    file: Option<File>,
+    _file: File,
 }
 
 impl ConfigWriteLock {
     pub fn acquire(config_path: &Path) -> Result<Self, String> {
         let path = crate::paths::config_lock_path(config_path)?;
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(&path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                "native config is already being updated; reload and retry after it finishes".into()
-            } else {
-                format!("could not lock native config for update: {error}")
+        let file = options
+            .open(path)
+            .map_err(|error| format!("could not lock native config for update: {error}"))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(
+                    "native config is already being updated; reload and retry after it finishes"
+                        .into(),
+                );
             }
-        })?;
+            Err(TryLockError::Error(error)) => {
+                return Err(format!("could not lock native config for update: {error}"));
+            }
+        }
         #[cfg(unix)]
-        if let Err(error) = {
+        {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(0o600))
-        } {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(format!("could not secure native config lock: {error}"));
+                .map_err(|error| format!("could not secure native config lock: {error}"))?;
         }
-        Ok(Self {
-            path,
-            file: Some(file),
-        })
-    }
-}
-
-impl Drop for ConfigWriteLock {
-    fn drop(&mut self) {
-        self.file.take();
-        let _ = fs::remove_file(&self.path);
+        // Closing the file releases the lock. Keep the sidecar so all writers lock the same file.
+        Ok(Self { _file: file })
     }
 }
 
@@ -433,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn config_lock_rejects_contention_and_removes_its_file_on_drop() {
+    fn config_lock_rejects_contention_and_reuses_its_sidecar_after_drop() {
         let temp = tempdir().unwrap();
         let config_path = temp.path().join("local-config.json");
         fs::write(&config_path, "{}").unwrap();
@@ -450,10 +445,14 @@ mod tests {
         }
         let error = ConfigWriteLock::acquire(&config_path).unwrap_err();
         assert!(error.contains("reload and retry"));
+        let _preferences_lock =
+            ConfigWriteLock::acquire(&temp.path().join("preferences.json")).unwrap();
 
         drop(lock);
-        assert!(!lock_path.exists());
+        assert!(lock_path.is_file());
+        fs::write(&lock_path, "existing sidecar").unwrap();
         let next = ConfigWriteLock::acquire(&config_path).unwrap();
         drop(next);
+        assert_eq!(fs::read_to_string(lock_path).unwrap(), "existing sidecar");
     }
 }

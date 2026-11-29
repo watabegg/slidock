@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import fs from 'node:fs/promises';
+import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { NativeDeck } from '@slidock/protocol/contracts';
 
@@ -62,43 +62,48 @@ async function canonicalConfigPath(configPath: string): Promise<string> {
   return path.join(realDirectory, path.basename(absolute));
 }
 
+async function lockConfigFile(handle: FileHandle, canonicalPath: string): Promise<void> {
+  const { flockSync } = await import('fs-ext-extra-prebuilt');
+  try {
+    flockSync(handle.fd, 'exnb');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EAGAIN' && code !== 'EWOULDBLOCK') throw error;
+    throw new StageToolsError(
+      'CONFIG_LOCKED',
+      `native config is already being updated: ${canonicalPath}`,
+      { cause: error },
+    );
+  }
+}
+
 export async function withConfigLock<T>(
   configPath: string,
   operation: (canonicalPath: string) => Promise<T>,
 ): Promise<T> {
   const canonicalPath = await canonicalConfigPath(configPath);
-  const lockPath = `${canonicalPath}.lock`;
-  let handle;
+  let handle: FileHandle | undefined;
   try {
-    handle = await fs.open(
-      lockPath,
-      fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
-      0o600,
-    );
-    await handle.chmod(0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-      throw new StageToolsError(
-        'CONFIG_LOCKED',
-        `native config is already being updated: ${canonicalPath}`,
-        {
-          cause: error,
-        },
+    try {
+      handle = await fs.open(
+        `${canonicalPath}.lock`,
+        fsConstants.O_CREAT | fsConstants.O_RDWR,
+        0o600,
       );
-    throw new StageToolsError(
-      'CONFIG_WRITE_FAILED',
-      `could not lock native config ${canonicalPath}`,
-      {
-        cause: error,
-      },
-    );
-  }
-
-  try {
+      await lockConfigFile(handle, canonicalPath);
+      if (process.platform !== 'win32') await handle.chmod(0o600);
+    } catch (error) {
+      if (error instanceof StageToolsError) throw error;
+      throw new StageToolsError(
+        'CONFIG_WRITE_FAILED',
+        `could not lock native config ${canonicalPath}`,
+        { cause: error },
+      );
+    }
     return await operation(canonicalPath);
   } finally {
-    await handle.close().catch(() => {});
-    await fs.rm(lockPath, { force: true }).catch(() => {});
+    // Keep the sidecar so every writer locks the same file.
+    await handle?.close().catch(() => {});
   }
 }
 

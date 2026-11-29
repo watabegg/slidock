@@ -26,7 +26,8 @@
     "@slidock/protocol": "workspace:*",
     "@slidock/slidev-adapter": "workspace:*",
     "@slidev/cli": "53.0.0",
-    "@slidev/client": "53.0.0"
+    "@slidev/client": "53.0.0",
+    "fs-ext-extra-prebuilt": "2.2.17"
   },
   "files": [
     "dist"
