@@ -3,6 +3,7 @@ import type { LibraryViewModel, PresenterViewModel } from '../../src/contract';
 import { mountForwardCursor, showForwardCursor } from '../../src/forward-cursor';
 import { renderLibrary } from '../../src/library-view';
 import { mountPresenterView, renderPresenter, renderTime } from '../../src/presenter-view';
+import { mountSettings } from '../../src/settings';
 
 type Fixture = {
   theme: 'light' | 'dark';
@@ -12,6 +13,8 @@ type Fixture = {
   open?: 'popover';
   /** Renders the slideshow window with the forwarding cursor at a fraction of #viewer. */
   audience?: { cursor: [number, number]; darkSlide?: boolean };
+  /** Opens the settings dialog. With saveFails, toggles the resync checkbox and rejects the save. */
+  settings?: { resyncOnResume: boolean; saveFails?: boolean };
 };
 
 const fixture = (window as unknown as { __fixture: Fixture }).__fixture;
@@ -104,6 +107,47 @@ function renderPresenterWindow(): void {
   if (fixture.open === 'popover') document.getElementById('slideshow-chip')!.click();
 }
 
+async function openSettings({
+  resyncOnResume,
+  saveFails,
+}: NonNullable<Fixture['settings']>): Promise<void> {
+  const preferences = {
+    theme: fixture.theme,
+    resyncOnResume,
+    connection: 'web',
+    url: 'https://slides.example.com',
+    localAvailable: false,
+  };
+  const invoke = async (command: string): Promise<unknown> =>
+    command === 'settings_get' ? preferences : undefined;
+  (window as unknown as { __TAURI__: unknown }).__TAURI__ = {
+    core: { invoke },
+    event: { listen: async () => () => {} },
+  };
+  mountSettings({
+    leave: () => {},
+    applyTheme: (theme) => {
+      for (const button of document.querySelectorAll<HTMLButtonElement>('[data-theme-choice]'))
+        button.setAttribute('aria-pressed', String(button.dataset.themeChoice === theme));
+    },
+    setResync: async () => {
+      if (saveFails) throw new Error('fixture');
+    },
+  });
+  document.querySelector<HTMLButtonElement>('[data-open-settings]')!.click();
+  const dialog = document.getElementById('settings-dialog') as HTMLDialogElement;
+  while (!dialog.open) await new Promise((done) => setTimeout(done, 10));
+  if (saveFails) {
+    const resync = document.getElementById('resync-on-resume') as HTMLInputElement;
+    resync.click();
+    while (resync.disabled || resync.checked !== resyncOnResume)
+      await new Promise((done) => setTimeout(done, 10));
+  }
+  (document.activeElement as HTMLElement | null)?.blur();
+}
+
 if (fixture.audience) renderAudience(fixture.audience);
 else renderPresenterWindow();
-(window as unknown as { __fixtureReady: boolean }).__fixtureReady = true;
+void (fixture.settings ? openSettings(fixture.settings) : Promise.resolve()).then(() => {
+  (window as unknown as { __fixtureReady: boolean }).__fixtureReady = true;
+});

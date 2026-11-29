@@ -736,5 +736,27 @@
         "platform": "windows"
       }
     }
+  },
+  {
+    "name": "settings",
+    "presenter": {},
+    "settings": {
+      "resyncOnResume": false
+    }
+  },
+  {
+    "name": "settings-resync",
+    "presenter": {},
+    "settings": {
+      "resyncOnResume": true
+    }
+  },
+  {
+    "name": "settings-resync-failed",
+    "presenter": {},
+    "settings": {
+      "resyncOnResume": false,
+      "saveFails": true
+    }
   }
 ]
