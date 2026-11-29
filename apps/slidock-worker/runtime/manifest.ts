@@ -55,6 +55,9 @@ export function validateDeckManifest(
       (typeof value.runtimeId !== 'string' || !/^[a-f0-9]{64}$/.test(value.runtimeId))) ||
     (expectedRuntimeId !== undefined &&
       (!/^[a-f0-9]{64}$/.test(expectedRuntimeId) || value.runtimeId !== expectedRuntimeId)) ||
+    (value.title !== undefined && typeof value.title !== 'string') ||
+    (value.runtimeVersion !== undefined && typeof value.runtimeVersion !== 'string') ||
+    (value.theme !== undefined && typeof value.theme !== 'string') ||
     !Array.isArray(value.slides) ||
     value.slides.length < 1 ||
     value.slides.length > 100 ||
@@ -71,6 +74,8 @@ export function validateDeckManifest(
       (slide.frontmatter !== undefined && !isRecord(slide.frontmatter))
     )
       throw new Error('Invalid revision module path');
+    if (slide.title !== undefined && typeof slide.title !== 'string')
+      throw new Error('Invalid slide title');
   }
   // Structural checks above establish the fields consumed by the route loader.
   return value as DeckManifest;

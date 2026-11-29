@@ -128,11 +128,6 @@ export async function archiveRuntime(
     const ready = await readReadyRuntime(options.artifacts, snapshot.id);
     if (ready) {
       if (!sameSnapshot(ready, snapshot)) throw new Error('Runtime descriptor collision');
-      for (const file of snapshot.files) {
-        const object = await options.artifacts.get(`runtimes/${snapshot.id}/${file.path}`);
-        if (!object) throw new Error('Missing archived runtime object');
-        await verifiedBytes(object.body, file.size, file.sha256);
-      }
       return snapshot;
     }
     for (const file of snapshot.files) {

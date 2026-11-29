@@ -92,6 +92,35 @@ test('manifest runtime id is optional for legacy builds and must match the selec
   );
 });
 
+test('manifest validates optional titles, runtime version and theme before route loading', () => {
+  const revision = 'a'.repeat(64);
+  const slide = { no: 1, module: `/releases/deck/${revision}/1.js` };
+  const manifest = { id: 'deck', revision, slides: [slide], futureField: 42 };
+  assert.equal(validateDeckManifest(manifest, 'deck'), manifest);
+  for (const value of [undefined, '', 'Fixture']) {
+    const valid = {
+      ...manifest,
+      title: value,
+      runtimeVersion: value,
+      theme: value,
+      slides: [{ ...slide, title: value }],
+    };
+    assert.equal(validateDeckManifest(valid, 'deck'), valid);
+  }
+  for (const value of [null, 42, [], {}, false]) {
+    for (const field of ['title', 'runtimeVersion', 'theme']) {
+      assert.throws(
+        () => validateDeckManifest({ ...manifest, [field]: value }, 'deck'),
+        /Invalid deck manifest/,
+      );
+    }
+    assert.throws(
+      () => validateDeckManifest({ ...manifest, slides: [{ ...slide, title: value }] }, 'deck'),
+      /Invalid slide title/,
+    );
+  }
+});
+
 test('revision query wins over the injected revision meta, which supports URL pinning after load', () => {
   const current = 'a'.repeat(64);
   const injected = 'b'.repeat(64);
