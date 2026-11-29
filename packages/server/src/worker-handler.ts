@@ -1,5 +1,6 @@
 import { handlePublicationJobRequest } from './jobs/service.js';
 import { readCatalogPage, readLegacyCatalogPage, isDeckId } from './catalog.js';
+import { deckDocumentCsp } from './csp.js';
 import { errorResponse, WorkerError } from './errors.js';
 import { isReleaseManifest, type ReleaseManifest } from './manifest.js';
 import { readNativePlayerDocument } from './native-player.js';
@@ -104,13 +105,13 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
           /(<head(?:\s[^>]*)?>)/iu,
           `$1<meta name="hub-revision" content="${manifest.revision}">`,
         );
-        return new Response(request.method === 'HEAD' ? null : body, {
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-          },
+        const headers = new Headers({
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
         });
+        setDeckDocumentCsp(headers, html);
+        return new Response(request.method === 'HEAD' ? null : body, { headers });
       }
       // Deck category names may match provider-reserved directories. Serve the
       // verified document through its public entrypoint while retaining the URL
@@ -127,6 +128,7 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
         headers.delete('content-length');
         headers.delete('etag');
         const html = request.method === 'HEAD' ? '' : await response.text();
+        setDeckDocumentCsp(headers, html);
         const base = /<base(?:\s|>)/iu.test(html) ? '' : '<base href="/">';
         const body = html.replace(
           /(<head(?:\s[^>]*)?>)/iu,
@@ -176,6 +178,12 @@ async function routeRequest(request: Request, env: HubServerOptions): Promise<Re
   }
 
   return fetchStaticContent(request, env);
+}
+
+function setDeckDocumentCsp(headers: Headers, _runtimeHtml: string): void {
+  // Hashes will come from the trusted runtime HTML used for this response.
+  const csp = deckDocumentCsp([]);
+  if (csp !== null) headers.set('content-security-policy', csp);
 }
 
 async function fetchStaticContent(request: Request, env: HubServerOptions): Promise<Response> {

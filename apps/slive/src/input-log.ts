@@ -1,5 +1,7 @@
 const maxSamples = 20_000;
 
+export type InputLogRecordResult = 'recorded' | 'overflowed' | 'ignored';
+
 export class InputLog {
   private documentToken: string | undefined;
   private samples: NativePointerSample[] = [];
@@ -21,19 +23,21 @@ export class InputLog {
     this.complete = this.dirty = this.overflow = false;
   }
 
-  record(sample: NativePointerSample, forwarded: boolean): void {
-    if (this.overflow || sample.kind === 'leave' || (sample.kind === 'move' && !this.drag)) return;
+  record(sample: NativePointerSample, forwarded: boolean): InputLogRecordResult {
+    if (this.overflow || sample.kind === 'leave' || (sample.kind === 'move' && !this.drag))
+      return 'ignored';
     if (this.samples.length === maxSamples) {
       this.samples = [];
       this.drag = undefined;
       this.overflow = true;
       console.warn('Slive input log exceeded 20,000 samples');
-      return;
+      return 'overflowed';
     }
     this.samples.push(sample);
     if (!forwarded) this.dirty = true;
     if (sample.kind === 'down' || sample.kind === 'move') this.drag = sample;
     if (sample.kind === 'up' || sample.kind === 'cancel') this.drag = undefined;
+    return 'recorded';
   }
 
   interrupt(): void {

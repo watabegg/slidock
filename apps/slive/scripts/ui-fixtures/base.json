@@ -80,6 +80,8 @@
       "on": true,
       "supported": true
     },
+    "frame": { "presenter": "ok", "audience": "ok" },
+    "resync": { "state": "off" },
     "note": {
       "deckId": "zemi/storage-latency-3",
       "page": 12,

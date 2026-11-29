@@ -47,6 +47,28 @@ declare global {
     samples: NativePointerSample[];
   }
 
+  interface NativePointerResyncOutcome {
+    requestId: number;
+    documentToken: string;
+    deckId: string;
+    revision: string;
+    result: 'promoted' | 'completed' | 'failed' | 'cancelled' | 'unsupported';
+  }
+
+  type NativeFrameRole = 'presenter' | 'audience';
+
+  interface NativeFrameAttempt {
+    deckId: string;
+    revision: string;
+    sessionRevision: number;
+    attemptId: number;
+  }
+
+  interface NativeFrameStatus extends NativeFrameAttempt {
+    role: NativeFrameRole;
+    phase: 'loading' | 'ready' | 'failed';
+  }
+
   type NativeActionKind = NativeNavigationAction | 'toggleTimer' | 'resetTimer' | 'selectDeck';
 
   type NativeAction =
@@ -114,6 +136,7 @@ declare global {
     transition: { args: { input: NativeTransitionInput }; result: NativeSession };
     pointer_forward: { args: { input: NativePointerForward }; result: boolean };
     pointer_resync: { args: { input: NativePointerResync }; result: boolean };
+    pointer_resync_result: { args: { input: NativePointerResyncOutcome }; result: void };
     read_notes: { args: { deckId: string; page: number }; result: NativeNoteView };
     save_notes: {
       args: { deckId: string; page: number; expectedRevision: string; text: string };
@@ -123,6 +146,11 @@ declare global {
     qa_audience_next: { args: undefined; result: void };
     qa_control_url: { args: undefined; result: string };
     viewer_ready: { args: { report: Record<string, unknown> }; result: void };
+    viewer_status: {
+      args: { attempt: NativeFrameAttempt; phase: NativeFrameStatus['phase'] };
+      result: void;
+    };
+    viewer_retry: { args: { role: NativeFrameRole; attempt: NativeFrameAttempt }; result: void };
     capture: {
       args: { label: 'audience' | 'presenter'; name: string; focus?: boolean };
       result: string | void;
@@ -164,6 +192,9 @@ declare global {
     'deck-switch': DeckSwitch;
     'slideshow-state': SlideshowState;
     'pointer-forward': NativePointerForward | NativePointerResync;
+    'pointer-resync-result': NativePointerResyncOutcome;
+    'frame-status': NativeFrameStatus;
+    'frame-retry': NativeFrameAttempt;
     'qa-audience-rendered': Pick<NativeRenderedReport, 'sessionRevision' | 'documentToken'>;
     'presenter-window-state': PresenterWindowState;
     'presenter-close-requested': null;
@@ -189,11 +220,16 @@ declare global {
     onInput?: (action: NativeNavigationAction) => void;
     onDiagnostic?: (diagnostic: NativeBridgeDiagnostic, origin: string) => void;
     onError?: (message: string) => void;
+    onInvalidated?: (role: NativeFrameRole) => void;
+    onStatus?: (status: NativeFrameStatus) => void;
+    onResyncOutcome?: (outcome: NativePointerResyncOutcome) => void;
   }
 
   interface NativeFrameControllerInstance {
     readonly stats: NativeFrameStats;
     update(state: NativeSession): void;
+    retry(): void;
+    reload(): void;
     prepare(state: NativeSession): Promise<'ready' | 'failed' | 'cancelled'>;
     discardPreparation(): void;
     setPointerCapture(enabled: boolean): void;

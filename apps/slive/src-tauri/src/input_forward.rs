@@ -91,6 +91,35 @@ pub struct PointerResyncCancel {
     cancel_resync: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PointerResyncResult {
+    Promoted,
+    Completed,
+    Failed,
+    Cancelled,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PointerResyncOutcome {
+    request_id: u64,
+    document_token: String,
+    deck_id: String,
+    revision: String,
+    result: PointerResyncResult,
+}
+
+impl PointerResyncOutcome {
+    pub fn validate(&self) -> bool {
+        self.request_id <= MAX_SAFE_INTEGER
+            && !self.document_token.is_empty()
+            && !self.deck_id.is_empty()
+            && !self.revision.is_empty()
+    }
+}
+
 fn valid_sequence(epoch: u64, seq: u64) -> bool {
     epoch <= MAX_SAFE_INTEGER && (1..=MAX_SAFE_INTEGER).contains(&seq)
 }

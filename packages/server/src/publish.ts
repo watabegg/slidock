@@ -4,6 +4,7 @@ import {
   type CompileDeckInput,
   type CompileDeckResult,
 } from './compiler.js';
+import { COMPILER_POLICY_VERSION } from './compiler-policy.js';
 import { WorkerError } from './errors.js';
 import { isRecord, isReleaseManifest, type ReleaseManifest } from './manifest.js';
 import { markDeckIndexed, putImmutableArtifacts, readJson, type ArtifactWrite } from './storage.js';
@@ -11,7 +12,9 @@ import type { HubServerOptions } from './ports.js';
 import { archiveRuntime } from './runtime.js';
 
 const MAX_SLIDES = 100;
-export const REVISION_METADATA_VERSION = 'native-click-metadata-v1';
+export const REVISION_METADATA_VERSION = `native-click-metadata-v${COMPILER_POLICY_VERSION}`;
+export const MAX_PUBLICATION_ASSETS = Number.MAX_SAFE_INTEGER;
+export const MAX_ASSET_NAME_BYTES = Number.MAX_SAFE_INTEGER;
 const DEFAULT_THEME = '@slidev/theme-default';
 
 export interface PublishResult {
@@ -66,10 +69,22 @@ export function validatePublicationInput(id: string, input: unknown): Publicatio
   if (!isRecord(assetsInput)) {
     throw new WorkerError(400, 'request', 'assets must be a filename/content object');
   }
+  const entries = Object.entries(assetsInput);
+  if (entries.length > MAX_PUBLICATION_ASSETS) {
+    throw new WorkerError(400, 'request', `At most ${MAX_PUBLICATION_ASSETS} assets are supported`);
+  }
   const assets: Record<string, string> = {};
-  for (const [name, value] of Object.entries(assetsInput)) {
+  for (const [name, value] of entries) {
     if (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.(svg|txt|css)$/u.test(name)) {
       throw new WorkerError(400, 'request', 'Unsupported asset');
+    }
+    // Names that pass the pattern are ASCII, so string length equals UTF-8 byte length.
+    if (name.length > MAX_ASSET_NAME_BYTES) {
+      throw new WorkerError(
+        400,
+        'request',
+        `Asset names can be at most ${MAX_ASSET_NAME_BYTES} bytes`,
+      );
     }
     if (typeof value !== 'string') throw new WorkerError(400, 'request', 'Unsupported asset');
     assets[name] = value;

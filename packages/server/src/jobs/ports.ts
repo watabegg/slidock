@@ -7,11 +7,12 @@ import type {
   StageSnapshot,
   ThumbnailMode,
 } from '@slidock/protocol';
+import { COMPILER_POLICY_VERSION } from '../compiler-policy.js';
 import type { PublicationStore } from '../ports.js';
 import type { ReleaseManifest } from '../manifest.js';
 export const JOB_LEASE_MS = 120_000;
 export const JOB_HEARTBEAT_MS = 30_000;
-export const COMPILER_CONTRACT_VERSION = 'native-click-metadata-v1';
+export const COMPILER_CONTRACT_VERSION = `native-click-metadata-v${COMPILER_POLICY_VERSION}`;
 /** Private durable state. Only snapshot is exposed by the HTTP service. */
 export interface PublicationJobRecord {
   snapshot: JobSnapshot;

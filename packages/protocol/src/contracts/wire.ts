@@ -1,5 +1,11 @@
 export type NativeNavigationAction = 'next' | 'previous' | 'toggleBlackout';
 
+export const POINTER_PROTOCOL_CLICK_AWARE = 3;
+
+export function resyncCapable(pointerProtocol?: number): boolean {
+  return (pointerProtocol ?? 0) >= POINTER_PROTOCOL_CLICK_AWARE;
+}
+
 export type NativePointerKind = 'move' | 'down' | 'up' | 'cancel' | 'click' | 'wheel' | 'leave';
 
 export interface NativePointerSample {
@@ -33,6 +39,7 @@ export interface NativeFrameState {
 export interface NativeBridgeReady {
   protocolVersion: number;
   pointerProtocol?: number;
+  trustedInput?: boolean;
   deckId: string;
   documentToken: string;
   mount: string | null;

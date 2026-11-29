@@ -1,3 +1,5 @@
+import type { ResyncState } from './contract';
+
 export async function mountAppearance(): Promise<{ apply: (theme: NativeTheme) => void }> {
   const systemTheme = matchMedia('(prefers-color-scheme: dark)');
   let theme: NativeTheme = 'light';
@@ -29,7 +31,7 @@ export function mountSettings(options: {
   applyTheme: (theme: NativeTheme) => void;
   /** 失敗時は reject。UI はチェックを戻して文言を出す */
   setResync: (enabled: boolean) => Promise<void>;
-}): { open: () => boolean } {
+}): { open: () => boolean; setResyncState: (state: ResyncState) => void } {
   const invoke = window.__TAURI__.core.invoke;
   const dialog = document.getElementById('settings-dialog') as HTMLDialogElement;
   const status = document.getElementById('settings-status')!;
@@ -152,5 +154,5 @@ export function mountSettings(options: {
       }
     });
   };
-  return { open: () => dialog.open };
+  return { open: () => dialog.open, setResyncState: () => {} };
 }

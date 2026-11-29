@@ -98,8 +98,10 @@ export function createMemoryEnv({ bucket = createMemoryBucket(), current = new M
     publications: {
       begin: async (id) => String(await versions.getByName(id).begin()),
       current: (id) => versions.getByName(id).current(),
+      hasCommittedRevision: async () => true,
       commit: (id, token, manifest) => versions.getByName(id).commit(Number(token), manifest),
     },
+    catalog: { upsert: async () => {}, listPage: async () => ({ projections: [] }) },
     staticAssets: { fetch: async () => new Response('static') },
     profile: {
       digest: 'profile-digest',

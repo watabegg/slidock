@@ -1,4 +1,9 @@
-import type { ArtifactMetadata, ArtifactStore, HubServerOptions } from '@slidock/server';
+import type {
+  ArtifactMetadata,
+  ArtifactStore,
+  CatalogStore,
+  HubServerOptions,
+} from '@slidock/server';
 import { runtimeSnapshotFromManifest } from '@slidock/server';
 import { captureThumbnail } from './thumbnail.js';
 import type { BrowserRunBinding } from './types.js';
@@ -6,6 +11,16 @@ import { createDurableObjectPublicationJobStore } from './publication-jobs.js';
 import type { DeckVersionsCoordinator } from './publication-jobs.js';
 
 export type { BrowserRunBinding, ScreenshotOptions } from './types.js';
+
+export function createDurableObjectCatalogStore(): CatalogStore {
+  return {
+    async upsert() {},
+    async listPage() {
+      return { projections: [] };
+    },
+  };
+}
+
 export {
   createDeckBoundDurableObjectPublicationJobStore,
   createDurableObjectPublicationJobStore,

@@ -32,15 +32,6 @@ interface Resync {
   waiting: { id: number; revision: number; timer: number } | null;
 }
 
-interface NativeFrameControllerCallbacks {
-  onRendered: (report: NativeRenderedReport, origin: string) => void;
-  onEscape: () => void;
-  onPointer: (sample: NativePointerSample) => void;
-  onInput: (action: NativeNavigationAction) => void;
-  onDiagnostic: (diagnostic: NativeBridgeDiagnostic, origin: string) => void;
-  onError: (message: string) => void;
-}
-
 const previewViewport = { width: 960, height: 540 };
 
 // The controlled frame protocol is typed here; retain the existing runtime
@@ -78,7 +69,7 @@ function isNativeFrameMessage(value: unknown): value is NativeFrameMessage {
 window.NativeFrameController = class implements NativeFrameControllerInstance {
   declare origin: string;
   declare decks: NativeDeck[];
-  declare callbacks: NativeFrameControllerCallbacks;
+  declare callbacks: Required<NativeFrameCallbacks>;
   declare preview: boolean;
   declare active: NativeFrameSlot;
   declare standby: NativeFrameSlot | null;
@@ -107,11 +98,24 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       onEscape = () => {},
       onDiagnostic = () => {},
       onError = () => {},
+      onInvalidated = () => {},
+      onStatus = () => {},
+      onResyncOutcome = () => {},
     }: { origin: string; decks?: NativeDeck[] } & NativeFrameCallbacks,
   ) {
     this.origin = origin;
     this.decks = decks ?? [];
-    this.callbacks = { onRendered, onInput, onPointer, onEscape, onDiagnostic, onError };
+    this.callbacks = {
+      onRendered,
+      onInput,
+      onPointer,
+      onEscape,
+      onDiagnostic,
+      onError,
+      onInvalidated,
+      onStatus,
+      onResyncOutcome,
+    };
     this.preview = frame.id === 'next-preview';
     this.active = this.slot(frame);
     this.standby = null;
@@ -216,6 +220,10 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   resyncSupported(): boolean {
     return this.pointerSupported() && this.active.pointerProtocol >= 2;
   }
+
+  retry(): void {}
+
+  reload(): void {}
 
   resync(samples: NativePointerSample[]): void {
     this.discardResync();

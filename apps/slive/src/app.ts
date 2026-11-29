@@ -203,6 +203,8 @@ async function mountApp(): Promise<void> {
           ? { kind: 'failed', targetTitle: title(currentSwitch.deckId), error: currentSwitch.error }
           : { kind: 'idle' },
       alert,
+      frame: { presenter: 'ok', audience: 'ok' },
+      resync: { state: 'off' },
       page: state.page,
       pages: totals.length,
       clickIndex: state.clickIndex,
@@ -747,6 +749,9 @@ async function mountApp(): Promise<void> {
     previous: () => action('previous'),
     next: () => action('next'),
     toggleForwarding,
+    retryFrame: () => {},
+    retryResync: () => {},
+    reopenDeck: () => {},
     toggleBlackout: () => action('toggleBlackout'),
     toggleTimer: () => action('toggleTimer'),
     resetTimer: () => action('resetTimer'),

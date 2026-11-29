@@ -1,5 +1,5 @@
 import type { Pool } from 'pg';
-import type { PublicationStore } from '@slidock/server';
+import type { CatalogStore, PublicationStore } from '@slidock/server';
 import {
   POSTGRES_PUBLICATION_JOBS_SCHEMA,
   POSTGRES_PUBLICATION_JOB_CLEANUP_SCHEMA,
@@ -83,6 +83,10 @@ export function createPostgresPublicationStore(options: { pool: Pool }): Publica
       return result.rows[0]?.current_manifest ?? null;
     },
 
+    async hasCommittedRevision() {
+      return true;
+    },
+
     async commit(deckId, token, manifest): Promise<boolean> {
       if (!validToken(token)) return false;
       const result = await pool.query(
@@ -92,6 +96,15 @@ export function createPostgresPublicationStore(options: { pool: Pool }): Publica
         [deckId, token, JSON.stringify(manifest)],
       );
       return result.rowCount === 1;
+    },
+  };
+}
+
+export function createPostgresCatalogStore(): CatalogStore {
+  return {
+    async upsert() {},
+    async listPage() {
+      return { projections: [] };
     },
   };
 }

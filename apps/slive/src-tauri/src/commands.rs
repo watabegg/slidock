@@ -1,6 +1,7 @@
+use crate::frame_status::{FrameAttempt, FramePhase, FrameRole, FrameStatus};
 use serde::Serialize;
 use slive::config::ConfigWriteLock;
-use slive::input_forward::{PointerForward, PointerResync};
+use slive::input_forward::{PointerForward, PointerResync, PointerResyncOutcome};
 use slive::local_notes::LocalNotesDocument;
 use slive_core::{
     Action, Controller, Deck, DeckSwitch, Input, NotesDocument, Session, SidecarNotes,
@@ -231,6 +232,25 @@ fn emit_pointer(
     app.emit_to("audience", "pointer-forward", input)
         .map_err(|_| UiErrorCode::Unavailable)?;
     Ok(true)
+}
+
+#[tauri::command]
+pub(crate) fn pointer_resync_result(
+    window: WebviewWindow,
+    input: serde_json::Value,
+) -> Result<(), UiError> {
+    require_window(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    if window.label() != "audience" {
+        return Err(UiErrorCode::Forbidden.into());
+    }
+    let input: PointerResyncOutcome =
+        serde_json::from_value(input).map_err(|_| UiErrorCode::InvalidRequest)?;
+    if !input.validate() {
+        return Err(UiErrorCode::InvalidRequest.into());
+    }
+    window
+        .emit_to("presenter", "pointer-resync-result", input)
+        .map_err(|_| UiErrorCode::Unavailable.into())
 }
 
 pub(crate) fn emit_session(app: &tauri::AppHandle, session: &Session) {
@@ -583,6 +603,44 @@ pub(crate) fn viewer_ready(window: WebviewWindow, report: serde_json::Value) -> 
     }
     Ok(())
 }
+
+#[tauri::command]
+pub(crate) fn viewer_status(
+    window: WebviewWindow,
+    attempt: FrameAttempt,
+    phase: FramePhase,
+) -> Result<(), UiError> {
+    require_window(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    let role = if window.label() == "presenter" {
+        FrameRole::Presenter
+    } else {
+        FrameRole::Audience
+    };
+    window
+        .emit_to(
+            "presenter",
+            "frame-status",
+            FrameStatus {
+                role,
+                attempt,
+                phase,
+            },
+        )
+        .map_err(|_| UiErrorCode::Unavailable.into())
+}
+
+#[tauri::command]
+pub(crate) fn viewer_retry(
+    window: WebviewWindow,
+    role: FrameRole,
+    attempt: FrameAttempt,
+) -> Result<(), UiError> {
+    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    window
+        .emit_to(role.label(), "frame-retry", attempt)
+        .map_err(|_| UiErrorCode::Unavailable.into())
+}
+
 #[tauri::command]
 pub(crate) fn displays(window: WebviewWindow) -> Result<Vec<Display>, String> {
     require_presenter(&window)?;

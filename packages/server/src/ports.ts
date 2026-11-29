@@ -1,4 +1,6 @@
 import type { JobPhase, JobStatus } from '@slidock/protocol';
+import type { CatalogDeck } from '@slidock/protocol/contracts';
+import type { NativeClickMetadata } from './compiler.js';
 import type { PublicationJobStore } from './jobs/ports.js';
 /** Provider-independent storage metadata; ETags are opaque HTTP entity tags. */
 export interface ArtifactMetadata {
@@ -32,8 +34,25 @@ export interface PublicationStore {
   /** Linearizable per deck. Does not change the current manifest. */
   begin(deckId: string): Promise<string>;
   current(deckId: string): Promise<unknown | null>;
+  /** The publication ledger must prove that this revision committed for the given deck. */
+  hasCommittedRevision(deckId: string, revision: string): Promise<boolean>;
   /** Only the most recently begun token can commit. Repeated same-token commits may succeed. */
   commit(deckId: string, token: string, manifest: unknown): Promise<boolean>;
+}
+export interface CatalogProjection {
+  deckId: string;
+  generation: string;
+  revision: string;
+  deck: CatalogDeck;
+  thumbnailReady: boolean;
+  native?: NativeClickMetadata;
+}
+export interface CatalogStore {
+  upsert(projection: CatalogProjection): Promise<void>;
+  listPage(options: { limit: number; cursor?: string }): Promise<{
+    projections: CatalogProjection[];
+    cursor?: string;
+  }>;
 }
 export interface RuntimeProfile {
   digest: string;
@@ -66,6 +85,7 @@ export interface PublicationJobEvent {
 }
 export interface HubServerOptions {
   artifacts: ArtifactStore;
+  catalog?: CatalogStore;
   jobs?: PublicationJobStore;
   /** Disable new admission while keeping status reads and worker draining available. */
   jobsEnabled?: boolean;

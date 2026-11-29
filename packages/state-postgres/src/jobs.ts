@@ -618,6 +618,9 @@ export function createPostgresPublicationJobStore(options: { pool: Pool }): Publ
       );
       return result.rows[0]?.current_manifest ?? null;
     },
+    async hasCommittedRevision() {
+      return true;
+    },
     async commit(deckId: string, token: string, manifest: unknown): Promise<boolean> {
       if (!/^(0|[1-9]\d*)$/u.test(token)) return false;
       try {

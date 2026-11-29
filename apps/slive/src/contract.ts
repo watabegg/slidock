@@ -101,6 +101,9 @@ export type LeaveState = {
   slideshowContinues: boolean;
 };
 
+export type FrameHealth = 'ok' | 'loading' | 'failed';
+export type ResyncState = 'off' | 'unknown' | 'ok' | 'unsupported' | 'failed' | 'overflow';
+
 export type PresenterViewModel = {
   screen: 'library' | 'presenter';
   window: PresenterWindowState;
@@ -112,6 +115,8 @@ export type PresenterViewModel = {
     | { kind: 'failed'; targetTitle: string; error: UiError };
   /** 資料切替以外の操作・描画の失敗 */
   alert: UiError | null;
+  frame: { presenter: FrameHealth; audience: FrameHealth };
+  resync: { state: ResyncState };
   page: number;
   pages: number;
   clickIndex: number;

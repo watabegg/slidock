@@ -13,6 +13,8 @@ export {
   publishDeck,
   preparePublication,
   validatePublicationInput,
+  MAX_PUBLICATION_ASSETS,
+  MAX_ASSET_NAME_BYTES,
   type PublishResult,
   type CompileFunction,
 } from './publish.js';

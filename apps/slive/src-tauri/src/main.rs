@@ -1,4 +1,5 @@
 mod commands;
+mod frame_status;
 mod slideshow;
 mod window;
 
@@ -121,11 +122,14 @@ fn main() {
             commands::transition,
             commands::pointer_forward,
             commands::pointer_resync,
+            commands::pointer_resync_result,
             commands::deck_switch_request,
             commands::deck_switch_report,
             commands::read_notes,
             commands::save_notes,
             commands::viewer_ready,
+            commands::viewer_status,
+            commands::viewer_retry,
             commands::capture,
             commands::qa_audience_next,
             commands::qa_reopen_notes,

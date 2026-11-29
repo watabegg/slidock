@@ -9,6 +9,7 @@ import { createGenerator } from '@unocss/core';
 import { presetWind3 } from '@unocss/preset-wind3';
 import { createMarkdownExit } from 'markdown-exit';
 import { inspectNativeClicks, type SlideContent } from '@slidock/slidev-adapter/clicks';
+import { assertCompilerPolicy } from './compiler-policy.js';
 
 const SLIDE_CONTEXT_BINDINGS = {
   $slidev: 'setup-maybe-ref',
@@ -303,10 +304,9 @@ async function compileSlide({
   for (const section of sections.sections) {
     const extracted = extractStyles(section.content, deckId, no);
     styles.push(...extracted.styles);
-    let html = markdown.render(extracted.markdown);
-    html = html.replace(HTML_COMMENT_RE, '');
-    html = rewriteMarkupSources(html, assetBase, deckId, no);
-    html = protectCodeElements(html);
+    const markup = markdown.render(extracted.markdown).replace(HTML_COMMENT_RE, '');
+    assertCompilerPolicy(markup, no);
+    const html = protectCodeElements(rewriteMarkupSources(markup, assetBase, deckId, no));
 
     if (/<\s*script\b/i.test(html)) {
       throw new DeckCompileError(

@@ -68,8 +68,8 @@ test('one sample over the cap discards history and warns only once per document'
   for (let i = 0; i < 20_000; i++) log.record(click, true);
   assert.equal(log.snapshot().length, 20_000);
   assert.equal(log.overflow, false);
-  log.record(click, false);
-  log.record(click, false);
+  assert.equal(log.record(click, false), 'overflowed');
+  assert.equal(log.record(click, false), 'ignored');
   assert.equal(log.overflow, true);
   assert.equal(warn.mock.callCount(), 1);
   assert.deepEqual(log.snapshot(), []);

@@ -43,12 +43,21 @@ export function memoryOptions({ failPut, failBegin, failCommit } = {}) {
       async current(id) {
         return current.get(id) ?? null;
       },
+      async hasCommittedRevision() {
+        return true;
+      },
       async commit(id, token, manifest) {
         calls.push({ kind: 'commit', id, token });
         if (failCommit?.(id)) throw new Error('private commit failure');
         if (token !== `lease:${generations.get(id)}`) return false;
         current.set(id, manifest);
         return true;
+      },
+    },
+    catalog: {
+      async upsert() {},
+      async listPage() {
+        return { projections: [] };
       },
     },
     staticAssets: {

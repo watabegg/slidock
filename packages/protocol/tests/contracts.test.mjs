@@ -10,6 +10,8 @@ import {
   isNativeNavigationAction,
   isNativeRenderedReport,
   parseNativeBridgeReady,
+  POINTER_PROTOCOL_CLICK_AWARE,
+  resyncCapable,
   validateCatalog,
   validatePlayerDocument,
 } from '../dist/contracts/index.js';
@@ -210,6 +212,19 @@ test('bridge ready drops invalid pointer protocol capabilities without losing re
     assert.deepEqual(parseNativeBridgeReady(input), ready);
     assert.equal(parseNativeBridgeReady({ ...input, mount: 1 }), undefined);
   }
+  for (const trustedInput of [true, false]) {
+    const input = { ...ready, pointerProtocol: POINTER_PROTOCOL_CLICK_AWARE, trustedInput };
+    assert.equal(isNativeBridgeReady(input), true);
+    assert.deepEqual(parseNativeBridgeReady(input), input);
+  }
+  for (const trustedInput of ['true', 1, null, undefined]) {
+    const input = { ...ready, pointerProtocol: '3', trustedInput };
+    assert.equal(parseNativeBridgeReady(input), undefined);
+  }
+  assert.equal(resyncCapable(), false);
+  assert.equal(resyncCapable(2), false);
+  assert.equal(resyncCapable(3), true);
+  assert.equal(resyncCapable(4), true);
 });
 
 test('bridge guards enforce field types, action names, and integer bounds', () => {

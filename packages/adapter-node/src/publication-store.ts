@@ -1,4 +1,4 @@
-import type { PublicationStore } from '@slidock/server';
+import type { CatalogStore, PublicationStore } from '@slidock/server';
 
 type MemoryPublicationDeckState = { generation: bigint; current: unknown | null };
 type MemoryPublicationState = { decks: Map<string, MemoryPublicationDeckState> };
@@ -20,6 +20,9 @@ export function createMemoryPublicationStoreWithState(
       const value = state.decks.get(deckId)?.current ?? null;
       return value === null ? null : structuredClone(value);
     },
+    async hasCommittedRevision() {
+      return true;
+    },
     async commit(deckId, token, manifest) {
       const deck = state.decks.get(deckId);
       if (!deck || !/^(0|[1-9]\d*)$/u.test(token) || BigInt(token) !== deck.generation)
@@ -32,4 +35,13 @@ export function createMemoryPublicationStoreWithState(
 
 export function createMemoryPublicationStore(): PublicationStore {
   return createMemoryPublicationStoreWithState({ decks: new Map() });
+}
+
+export function createMemoryCatalogStore(): CatalogStore {
+  return {
+    async upsert() {},
+    async listPage() {
+      return { projections: [] };
+    },
+  };
 }

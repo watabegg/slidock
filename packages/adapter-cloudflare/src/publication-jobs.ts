@@ -180,6 +180,9 @@ function storeForDeck(rpcForDeck: RpcForDeck): PublicationJobStore {
     current(deckId) {
       return rpcForDeck(requireDeckId(deckId)).current(deckId);
     },
+    async hasCommittedRevision() {
+      return true;
+    },
     async commit(deckId, token, manifest) {
       // DO generations are numbers. Reject alternate encodings rather than letting
       // Number accept whitespace, exponents, signs, or unsafe rounded integers.

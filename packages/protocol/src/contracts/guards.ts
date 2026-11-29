@@ -94,6 +94,7 @@ export function isNativeBridgeReady(value: unknown): value is NativeBridgeReady 
       (typeof value.pointerProtocol === 'number' &&
         Number.isInteger(value.pointerProtocol) &&
         value.pointerProtocol >= 0)) &&
+    (!Object.hasOwn(value, 'trustedInput') || typeof value.trustedInput === 'boolean') &&
     typeof value.deckId === 'string' &&
     typeof value.documentToken === 'string' &&
     (typeof value.mount === 'string' || value.mount === null)

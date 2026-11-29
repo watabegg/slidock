@@ -60,6 +60,9 @@ export function jobOptions() {
     async current(deckId) {
       return copy(current.get(deckId) ?? null);
     },
+    async hasCommittedRevision() {
+      return true;
+    },
     async commit(deckId, token, manifest) {
       if (token !== `lease:${generations.get(deckId)}`) return false;
       current.set(deckId, copy(manifest));

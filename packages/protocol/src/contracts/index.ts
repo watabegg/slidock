@@ -26,6 +26,7 @@ export {
   isNativeRenderedReport,
   parseNativeBridgeReady,
 } from './guards.js';
+export { POINTER_PROTOCOL_CLICK_AWARE, resyncCapable } from './wire.js';
 export type {
   NativeBridgeDiagnostic,
   NativeBridgeFailure,
