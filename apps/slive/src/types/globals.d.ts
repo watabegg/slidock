@@ -35,6 +35,15 @@ declare global {
     seq: number;
   }
 
+  interface NativePointerResync {
+    deckId: string;
+    epoch: number;
+    seq: number;
+    index: number;
+    count: number;
+    samples: NativePointerSample[];
+  }
+
   type NativeActionKind = NativeNavigationAction | 'toggleTimer' | 'resetTimer' | 'selectDeck';
 
   type NativeAction =
@@ -101,6 +110,7 @@ declare global {
     snapshot: { args: undefined; result: NativeSnapshot };
     transition: { args: { input: NativeTransitionInput }; result: NativeSession };
     pointer_forward: { args: { input: NativePointerForward }; result: boolean };
+    pointer_resync: { args: { input: NativePointerResync }; result: boolean };
     read_notes: { args: { deckId: string; page: number }; result: NativeNoteView };
     save_notes: {
       args: { deckId: string; page: number; expectedRevision: string; text: string };
@@ -150,8 +160,8 @@ declare global {
     appearance: NativeTheme;
     'deck-switch': DeckSwitch;
     'slideshow-state': SlideshowState;
-    'pointer-forward': NativePointerForward;
-    'qa-audience-rendered': number;
+    'pointer-forward': NativePointerForward | NativePointerResync;
+    'qa-audience-rendered': Pick<NativeRenderedReport, 'sessionRevision' | 'documentToken'>;
     'presenter-window-state': PresenterWindowState;
     'presenter-close-requested': null;
   }
@@ -186,6 +196,9 @@ declare global {
     setPointerCapture(enabled: boolean): void;
     replayPointer(event: NativePointerReplay): void;
     pointerSupported(): boolean;
+    resyncSupported(): boolean;
+    resync(samples: NativePointerSample[]): void;
+    discardResync(): void;
     message(event: MessageEvent<unknown>): boolean;
   }
 
@@ -200,6 +213,8 @@ declare global {
     getOrigin(): string;
     toggleForwarding(): void;
     forwarding(): boolean;
+    resyncEnabled(): boolean;
+    setResync(enabled: boolean): Promise<void>;
     frames: NativeFrameControllerInstance;
   }
 

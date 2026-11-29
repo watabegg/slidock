@@ -170,6 +170,27 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
   let ready = false;
   const frame = (): Promise<void> =>
     new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  async function replayLog(value: unknown): Promise<void> {
+    if (
+      !isNativeMessageRecord(value) ||
+      typeof value.id !== 'number' ||
+      !Number.isSafeInteger(value.id) ||
+      value.id < 1 ||
+      !Array.isArray(value.samples)
+    )
+      return;
+    const id = value.id;
+    const samples = [];
+    for (const valueSample of value.samples) {
+      const sample = pointerReplay(valueSample);
+      if (!sample) return;
+      samples.push(sample);
+    }
+    if (!(await pointer.replayLog(samples))) return;
+    await frame();
+    await frame();
+    post({ nativePointerReplayed: id, documentToken });
+  }
   async function bounded<Value>(promise: Promise<Value>): Promise<Value> {
     let timer: number | undefined;
     try {
@@ -331,6 +352,7 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
     if (typeof data.nativePointerCapture === 'boolean') pointer.enable(data.nativePointerCapture);
     const replay = pointerReplay(data.nativePointerReplay);
     if (replay) pointer.replay(replay);
+    if (data.nativePointerReplayLog) void replayLog(data.nativePointerReplayLog);
     if (Array.isArray(data.nativeTestPointer)) {
       for (const value of data.nativeTestPointer) {
         const sample = pointerReplay(value);
@@ -403,7 +425,7 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
     post({
       nativeBridgeReady: {
         protocolVersion: 1,
-        pointerProtocol: 1,
+        pointerProtocol: 2,
         deckId,
         documentToken,
         mount: params.get('nativeMount'),

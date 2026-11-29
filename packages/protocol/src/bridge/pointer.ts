@@ -278,6 +278,20 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
     replay(sample: NativePointerReplay): void {
       withoutCapture(() => dispatch(sample));
     },
+    async replayLog(samples: NativePointerReplay[]): Promise<boolean> {
+      if (preview || !scope) return false;
+      const current = scope;
+      replaying = true;
+      try {
+        for (const sample of samples) {
+          dispatch({ ...sample, ...current });
+          await Promise.resolve();
+        }
+      } finally {
+        replaying = false;
+      }
+      return true;
+    },
     test(sample: NativePointerReplay): void {
       dispatch(sample, true);
     },

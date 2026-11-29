@@ -6,6 +6,7 @@ import { acceptsSwitch, initialDeckSwitch, nextPreview } from './deck-switch';
 import { initialSlideshow, slideshowActions } from './slideshow';
 import { initialWindowState, resizeEdge } from './window-state';
 import { ForwardReceiver, ForwardSender, samePointerScope } from './input-forward';
+import { InputLog } from './input-log';
 import { hideForwardCursor, mountForwardCursor, showForwardCursor } from './forward-cursor';
 import { LeaveGuard } from './leave-guard';
 import { NoteDrafts } from './note-drafts';
@@ -49,6 +50,10 @@ async function mountApp(): Promise<void> {
   let homeOpen = presenter;
   let forwardOn = true;
   let forwardDocument: string | undefined;
+  let resyncOnResume = false;
+  let resyncWanted = false;
+  let resyncSending = false;
+  const inputLog = presenter ? new InputLog() : undefined;
 
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
@@ -84,13 +89,17 @@ async function mountApp(): Promise<void> {
   const isReady = () => !!state && !!notes && !!leave;
 
   const forwardSender = presenter
-    ? new ForwardSender((input) => invoke('pointer_forward', { input }))
+    ? new ForwardSender(
+        (input) => invoke('pointer_forward', { input }),
+        (input) => invoke('pointer_resync', { input }),
+      )
     : undefined;
   const viewer = el('viewer')!;
   const forwardReceiver = presenter
     ? undefined
     : new ForwardReceiver({
         replay: (sample) => frames.replayPointer(sample),
+        resync: (samples) => frames.resync(samples),
         show: showForwardCursor,
         hide: hideForwardCursor,
         viewport: () => ({ width: viewer.clientWidth, height: viewer.clientHeight }),
@@ -104,8 +113,19 @@ async function mountApp(): Promise<void> {
     return forwardOn && slideshow.actual.visible === true && canToggleForwarding();
   }
 
+  function shouldRecord(): boolean {
+    return (
+      resyncOnResume &&
+      opened &&
+      switchState.kind !== 'pending' &&
+      frames.pointerSupported() &&
+      !inputLog?.overflow
+    );
+  }
+
   function resetForward(audienceScope = state): void {
     if (forwardSender) {
+      inputLog?.interrupt();
       frames.setPointerCapture(false);
       forwardSender.reset(opened && slideshow.actual.visible === true ? state : undefined);
     } else if (audienceScope) {
@@ -116,13 +136,54 @@ async function mountApp(): Promise<void> {
   function toggleForwarding(): void {
     if (!canToggleForwarding()) return;
     forwardOn = !forwardOn;
-    if (!forwardOn) resetForward();
+    if (!forwardOn) {
+      resyncWanted = false;
+      resetForward();
+    } else if (
+      resyncOnResume &&
+      inputLog?.complete &&
+      inputLog.dirty &&
+      !inputLog.overflow &&
+      frames.resyncSupported()
+    ) {
+      resyncWanted = true;
+    }
     draw();
+  }
+
+  async function setResync(enabled: boolean): Promise<void> {
+    await invoke('settings_resync', { enabled });
+    if (enabled === resyncOnResume) return;
+    resyncOnResume = enabled;
+    if (!enabled) {
+      inputLog?.clear();
+      resyncWanted = false;
+      if (resyncSending) resetForward();
+    }
+    draw();
+  }
+
+  function sendResync(): void {
+    if (!resyncWanted || resyncSending || !forwardSender || !inputLog || !shouldCapture()) return;
+    if (inputLog.overflow) {
+      resyncWanted = false;
+      return;
+    }
+    resyncSending = true;
+    void forwardSender.resync(inputLog.snapshot(), state).then((result) => {
+      resyncSending = false;
+      if (result !== 'interrupted') resyncWanted = false;
+      if (result === 'sent') inputLog.dirty = false;
+      draw();
+    });
   }
 
   function draw(): void {
     if (!presenter || !isReady()) return;
-    frames.setPointerCapture(shouldCapture());
+    const record = shouldRecord();
+    if (!record) inputLog?.interrupt();
+    frames.setPointerCapture(shouldCapture() || record);
+    sendResync();
     const supported = frames.pointerSupported();
     const currentSwitch = switchState;
     const pending = currentSwitch.kind === 'pending';
@@ -347,7 +408,11 @@ async function mountApp(): Promise<void> {
     const changed = next.revision !== slideshow.revision;
     const wasVisible = slideshow.actual.visible === true;
     slideshow = next;
-    if (state && wasVisible && next.actual.visible !== true) resetForward();
+    if (state && wasVisible && next.actual.visible !== true) {
+      if (resyncOnResume && inputLog) inputLog.dirty = true;
+      if (!presenter) frames.discardResync();
+      resetForward();
+    }
     if (!presenter) return;
     if (leave?.state)
       leave.state.slideshowContinues =
@@ -460,6 +525,11 @@ async function mountApp(): Promise<void> {
     invoke('snapshot'),
     invoke('slideshow_get').then(setSlideshow).catch(fail),
   ]);
+  if (presenter) {
+    resyncOnResume = await invoke('settings_get')
+      .then((preferences) => preferences.resyncOnResume === true)
+      .catch(() => false);
+  }
   const viewerOrigin = initial.viewerOrigin;
   registry = initial.decks;
   notesMode = initial.notesMode;
@@ -472,13 +542,23 @@ async function mountApp(): Promise<void> {
       if (!homeOpen && !shortcutsBlocked()) void action(kind);
     },
     onPointer: (sample) => {
-      if (forwardSender && shouldCapture()) forwardSender.sample(sample, state);
+      if (!forwardSender) return;
+      const forward = shouldCapture();
+      if (shouldRecord()) {
+        inputLog?.record(sample, forward);
+        if (inputLog?.overflow) draw();
+      }
+      if (forward) forwardSender.sample(sample, state);
     },
     onRendered: (report, origin) => {
       if (forwardDocument && forwardDocument !== report.documentToken) {
         if (forwardSender) resetForward();
         // An audience-only reload clears the frame's drag without changing the sender's epoch.
         else hideForwardCursor();
+      }
+      if (inputLog && forwardDocument !== report.documentToken) {
+        resyncWanted = false;
+        inputLog.document(report.documentToken, resyncOnResume);
       }
       forwardDocument = report.documentToken;
       draw();
@@ -537,8 +617,7 @@ async function mountApp(): Promise<void> {
     settings = mountSettings({
       leave: (connect) => requestLeave('connect', connect),
       applyTheme: appearance.apply,
-      // TODO(resync logic lane): keep state, record/clear the log, draw()
-      setResync: (enabled) => invoke('settings_resync', { enabled }),
+      setResync,
     });
     library = mountLibrary({
       origin: viewerOrigin,
@@ -570,6 +649,8 @@ async function mountApp(): Promise<void> {
     getOrigin: () => viewerOrigin,
     toggleForwarding,
     forwarding: shouldCapture,
+    resyncEnabled: () => resyncOnResume,
+    setResync,
     frames,
   };
 
@@ -643,14 +724,20 @@ async function mountApp(): Promise<void> {
   document.addEventListener(
     'pointerup',
     (event) => {
-      if (event.pointerType === 'mouse') forwardSender?.cancelDrag();
+      if (event.pointerType === 'mouse') {
+        inputLog?.interrupt();
+        forwardSender?.cancelDrag();
+      }
     },
     true,
   );
   document.addEventListener(
     'pointermove',
     (event) => {
-      if (event.pointerType === 'mouse' && event.buttons === 0) forwardSender?.cancelDrag();
+      if (event.pointerType === 'mouse' && event.buttons === 0) {
+        inputLog?.interrupt();
+        forwardSender?.cancelDrag();
+      }
     },
     true,
   );
