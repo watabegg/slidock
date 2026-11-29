@@ -1,4 +1,5 @@
 import { isNativeFrameState, isNativePointerSample } from '../contracts/guards.js';
+import { POINTER_PROTOCOL_CLICK_AWARE } from '../contracts/wire.js';
 import type {
   NativeFrameState,
   NativeNavigationAction,
@@ -6,6 +7,14 @@ import type {
 } from '../contracts/wire.js';
 import { deckPointer, inSlide } from './pointer.js';
 import type { NativeSlidevQueryValue, NativeSlidevRuntime } from './types.js';
+
+const replayTimeoutMs = 5000;
+type ReplayBatch = {
+  id: number;
+  samples: NativePointerReplay[];
+  deadline: number;
+  cancelled: boolean;
+};
 
 function isNativeMessageRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -51,6 +60,12 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
         : ['b', 'B', '.'].includes(key)
           ? 'toggleBlackout'
           : null;
+  let batch: ReplayBatch | undefined;
+  function postKey(action: NativeNavigationAction | 'escape'): void {
+    if (preview || batch) return;
+    if (action === 'escape') post({ nativeEscape: true, documentToken });
+    else post({ nativeInput: action, documentToken });
+  }
   let diagnosticCount = 0;
   for (const method of ['error', 'warn'] as const) {
     const original = console[method].bind(console) as (...args: unknown[]) => void;
@@ -93,7 +108,7 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
       if (event.key === 'Escape' && !event.repeat) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (!preview) post({ nativeEscape: true, documentToken });
+        if (event.isTrusted) postKey('escape');
         return;
       }
       const kind = actionFor(event.key);
@@ -102,8 +117,8 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
       event.stopImmediatePropagation();
       if (!kind || editing(event.target)) return;
       event.preventDefault();
-      if (!preview && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
-        post({ nativeInput: kind, documentToken });
+      if (event.isTrusted && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+        postKey(kind);
       }
     },
     true,
@@ -165,13 +180,16 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
     true,
   );
   let latest: NativeFrameState | undefined;
-  let attempting: NativeFrameState | undefined;
+  let rendered: NativeFrameState | undefined;
   let applying = false;
   let ready = false;
   const frame = (): Promise<void> =>
     new Promise((resolve) => requestAnimationFrame(() => resolve()));
-  async function replayLog(value: unknown): Promise<void> {
+  function queueReplayLog(value: unknown): void {
     if (
+      preview ||
+      batch ||
+      !rendered ||
       !isNativeMessageRecord(value) ||
       typeof value.id !== 'number' ||
       !Number.isSafeInteger(value.id) ||
@@ -179,28 +197,33 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
       !Array.isArray(value.samples)
     )
       return;
-    const id = value.id;
-    const samples = [];
+    const samples: NativePointerReplay[] = [];
     for (const valueSample of value.samples) {
       const sample = pointerReplay(valueSample);
-      if (!sample) return;
+      if (!sample || sample.page !== rendered.page) return;
       samples.push(sample);
     }
-    if (!(await pointer.replayLog(samples))) return;
-    await frame();
-    await frame();
-    post({ nativePointerReplayed: id, documentToken });
+    batch = {
+      id: value.id,
+      samples,
+      deadline: performance.now() + replayTimeoutMs,
+      cancelled: false,
+    };
+    pointer.suspendCapture(true);
+    void applyLatest();
   }
-  async function bounded<Value>(promise: Promise<Value>): Promise<Value> {
+  const replayCurrent = (replay: ReplayBatch) =>
+    batch === replay && !replay.cancelled && performance.now() < replay.deadline;
+  async function bounded<Value>(
+    promise: Promise<Value>,
+    timeoutMessage = 'slide assets did not load within 12 seconds',
+  ): Promise<Value> {
     let timer: number | undefined;
     try {
       return await Promise.race([
         promise,
         new Promise<never>((_, reject) => {
-          timer = window.setTimeout(
-            () => reject(new Error('slide assets did not load within 12 seconds')),
-            12000,
-          );
+          timer = window.setTimeout(() => reject(new Error(timeoutMessage)), 12000);
         }),
       ]);
     } finally {
@@ -227,146 +250,261 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
       },
     );
   }
+  function replaceSlide(
+    router: NativeSlidevRuntime['router'],
+    state: Pick<NativeFrameState, 'page' | 'clickIndex'>,
+    nativeState = false,
+  ): Promise<unknown> {
+    const query: Record<string, NativeSlidevQueryValue> = {
+      ...router.currentRoute.value.query,
+      clicks: String(state.clickIndex),
+    };
+    if (nativeState) query.embedded = 'true';
+    if (preview) query.nativePreview = 'true';
+    return router.replace({ path: `/${state.page}`, query });
+  }
+
+  function atRoute(
+    router: NativeSlidevRuntime['router'],
+    state: Pick<NativeFrameState, 'page' | 'clickIndex'>,
+  ): boolean {
+    const { path, query } = router.currentRoute.value;
+    return path === `/${state.page}` && Number(query.clicks || 0) === state.clickIndex;
+  }
+
+  function clickLayout(slide: HTMLElement) {
+    return [slide, ...slide.querySelectorAll<HTMLElement>('.slidev-vclick-target')].map(
+      (element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        const { display, visibility, pointerEvents } = getComputedStyle(element);
+        return {
+          element,
+          layout: [x, y, width, height, display, visibility, pointerEvents].join(),
+        };
+      },
+    );
+  }
+
+  async function stableClickDom(
+    page: number,
+    current: () => boolean,
+  ): Promise<HTMLElement | undefined> {
+    let previous: ReturnType<typeof clickLayout> | undefined;
+    while (current()) {
+      // Compare consecutive frames in case a v-click target is still moving
+      // after the router commits Vue's update.
+      await frame();
+      if (!current()) return;
+      const slide = currentSlide(page);
+      const layout = slide && clickLayout(slide);
+      const lastLayout = previous;
+      if (
+        layout &&
+        lastLayout?.length === layout.length &&
+        layout.every(
+          ({ element, layout }, i) =>
+            element === lastLayout[i].element && layout === lastLayout[i].layout,
+        )
+      )
+        return slide;
+      previous = layout;
+    }
+  }
+
+  async function replayLog(replay: ReplayBatch): Promise<boolean> {
+    const { router } = runtime()!;
+    const { samples } = replay;
+    const current = () => replayCurrent(replay);
+    for (let start = 0; start < samples.length;) {
+      if (!current()) return false;
+      const scope = samples[start];
+      pointer.scope(scope);
+      await replaceSlide(router, scope);
+      if (!current()) return false;
+      const slide = await stableClickDom(scope.page, current);
+      if (!current() || !slide || !atRoute(router, scope)) return false;
+      do {
+        pointer.replay(samples[start++]);
+        await Promise.resolve();
+        if (!current()) return false;
+      } while (samples[start]?.clickIndex === scope.clickIndex);
+    }
+    return current();
+  }
+
+  async function render(
+    state: NativeFrameState,
+    restoring: boolean,
+  ): Promise<HTMLElement | undefined> {
+    const { router, slides } = runtime()!;
+    const slideModule = slides[state.page - 1];
+    if (!slideModule?.load) throw new Error('native runtime slide loader unavailable');
+    const loaded = await bounded(slideModule.load());
+    if (state !== latest) return;
+    if (!loaded?.default) throw new Error('slide module failed to load');
+    if (restoring) pointer.scope(state);
+    await replaceSlide(router, state, true);
+    if (state !== latest) return;
+    const deadline = performance.now() + 12000;
+    while (state === latest) {
+      if (performance.now() > deadline) break;
+      let slide = currentSlide(state.page);
+      if (slide) {
+        await bounded(
+          Promise.all([
+            document.fonts?.ready || Promise.resolve(),
+            ...[...slide.querySelectorAll<HTMLImageElement>('img')].map((image) =>
+              image.decode
+                ? image.decode()
+                : image.complete
+                  ? Promise.resolve()
+                  : new Promise<void>((resolve, reject) => {
+                      image.addEventListener('load', () => resolve(), { once: true });
+                      image.addEventListener('error', reject, { once: true });
+                    }),
+            ),
+          ]),
+        );
+        if (state !== latest) return;
+        if (restoring) {
+          slide = await stableClickDom(
+            state.page,
+            () => state === latest && performance.now() <= deadline,
+          );
+          if (state !== latest) return;
+          if (!slide) break;
+        } else {
+          await frame();
+          if (state !== latest) return;
+          await frame();
+          if (state !== latest) return;
+          // Re-entering a slide can cancel its leave transition and reset opacity
+          // to zero after router.replace resolves. Keep waiting through that reset.
+          slide = currentSlide(state.page);
+        }
+        if (slide) {
+          if (!atRoute(router, state)) throw new Error('rendered route differs from Rust state');
+          return slide;
+        }
+      }
+      await frame();
+    }
+    if (state === latest) throw new Error('current slide did not become visible');
+  }
+
+  function reportRender(state: NativeFrameState, slide: HTMLElement): void {
+    const canonical = new URL(location.href);
+    for (const key of ['nativeMount', 'nativeProtocol', 'nativeParentOrigin'])
+      canonical.searchParams.delete(key);
+    post({
+      nativeRendered: {
+        url: canonical.href,
+        deckId,
+        page: state.page,
+        clickIndex: state.clickIndex,
+        sessionRevision: state.sessionRevision,
+        documentToken,
+        loaded: true,
+        runtimeVersion: window.__slidevLab?.runtimeVersion,
+        theme: window.__slidevLab?.theme,
+        text: slide.textContent!.slice(0, 600),
+        clickElements: [...slide.querySelectorAll<HTMLElement>('.slidev-vclick-target')].map(
+          (element) => ({
+            text: element.textContent,
+            visible:
+              getComputedStyle(element).visibility !== 'hidden' &&
+              getComputedStyle(element).opacity !== '0',
+          }),
+        ),
+      },
+    });
+    const { slides } = runtime()!;
+    for (const index of [state.page - 2, state.page]) {
+      slides[index]?.load!().catch((error) =>
+        post({ nativeDiagnostic: { prefetch: String(error) } }),
+      );
+    }
+  }
+
   async function applyLatest(): Promise<void> {
     if (applying || !ready || !latest) return;
     applying = true;
+    const replay = batch;
+    let replayed = false;
     try {
+      if (replay) {
+        try {
+          replayed = (await replayLog(replay)) && replayCurrent(replay);
+        } catch (error) {
+          if (replayCurrent(replay)) post({ nativeDiagnostic: { message: String(error) } });
+        }
+        if (!replayed) pointer.scope();
+      }
       while (latest) {
         const state: NativeFrameState = latest;
-        attempting = state;
-        const { router, slides } = runtime()!;
-        const slideModule = slides[state.page - 1];
-        if (!slideModule?.load) throw new Error('native runtime slide loader unavailable');
-        const loaded = await bounded(slideModule.load());
-        if (!loaded?.default) throw new Error('slide module failed to load');
-        if (state !== latest) continue;
-        const query: Record<string, NativeSlidevQueryValue> = {
-          ...router.currentRoute.value.query,
-          clicks: String(state.clickIndex),
-          embedded: 'true',
-        };
-        if (preview) query.nativePreview = 'true';
-        await router.replace({ path: `/${state.page}`, query });
-        const deadline = performance.now() + 12000;
-        let slide: HTMLElement | undefined;
-        while (state === latest) {
-          if (performance.now() > deadline) throw new Error('current slide did not become visible');
-          slide = currentSlide(state.page);
-          if (slide) {
-            await bounded(
-              Promise.all([
-                document.fonts?.ready || Promise.resolve(),
-                ...[...slide.querySelectorAll<HTMLImageElement>('img')].map((image) =>
-                  image.decode
-                    ? image.decode()
-                    : image.complete
-                      ? Promise.resolve()
-                      : new Promise<void>((resolve, reject) => {
-                          image.addEventListener('load', () => resolve(), { once: true });
-                          image.addEventListener('error', reject, { once: true });
-                        }),
-                ),
-              ]),
-            );
-            if (state !== latest) break;
-            await frame();
-            await frame();
-            // Re-entering a slide can cancel its leave transition and reset opacity
-            // to zero after router.replace resolves. Keep waiting through that reset.
-            slide = currentSlide(state.page);
-            if (slide) break;
-          }
-          await frame();
+        try {
+          const slide = await render(state, !!replay);
+          if (state !== latest || !slide) continue;
+          const acknowledge = replay && replayed && replayCurrent(replay);
+          if (replay && !acknowledge) pointer.scope();
+          pointer.scope(state);
+          if (state !== rendered || !replay) reportRender(state, slide);
+          rendered = state;
+          if (acknowledge) post({ nativePointerReplayed: replay.id, documentToken });
+        } catch (error) {
+          if (state !== latest) continue;
+          pointer.scope();
+          rendered = undefined;
+          post({
+            nativeFailure: {
+              documentToken,
+              mount: params.get('nativeMount'),
+              message: String(error),
+            },
+          });
         }
-        if (state !== latest) continue;
-        if (!slide || Number(router.currentRoute.value.query.clicks || 0) !== state.clickIndex) {
-          throw new Error('rendered route differs from Rust state');
-        }
-        const canonical = new URL(location.href);
-        for (const key of ['nativeMount', 'nativeProtocol', 'nativeParentOrigin'])
-          canonical.searchParams.delete(key);
-        pointer.scope(state);
-        post({
-          nativeRendered: {
-            url: canonical.href,
-            deckId,
-            page: state.page,
-            clickIndex: state.clickIndex,
-            sessionRevision: state.sessionRevision,
-            documentToken,
-            loaded: true,
-            runtimeVersion: window.__slidevLab?.runtimeVersion,
-            theme: window.__slidevLab?.theme,
-            text: slide.textContent!.slice(0, 600),
-            clickElements: [...slide.querySelectorAll<HTMLElement>('.slidev-vclick-target')].map(
-              (element) => ({
-                text: element.textContent,
-                visible:
-                  getComputedStyle(element).visibility !== 'hidden' &&
-                  getComputedStyle(element).opacity !== '0',
-              }),
-            ),
-          },
-        });
-        for (const index of [state.page - 2, state.page]) {
-          slides[index]?.load!().catch((error) =>
-            post({ nativeDiagnostic: { prefetch: String(error) } }),
-          );
-        }
-        if (state === latest) break;
-      }
-    } catch (error) {
-      if (attempting === latest) {
-        post({
-          nativeFailure: {
-            documentToken,
-            mount: params.get('nativeMount'),
-            message: String(error),
-          },
-        });
+        break;
       }
     } finally {
+      if (replay) {
+        batch = undefined;
+        pointer.suspendCapture(false);
+      }
       applying = false;
-      if (attempting !== latest) applyLatest();
+      if (batch) void applyLatest();
     }
   }
-  window.addEventListener('message', (event: MessageEvent<unknown>) => {
+  let qaToken: string | undefined;
+  const usedQaTokens = new Set<string>();
+  function qaMessage(data: Record<string, unknown>): void {
+    if (!ready || parent === window) return;
+    const arm = data.nativeQaArm;
     if (
-      event.source !== parent ||
-      (parentOrigin && event.origin !== parentOrigin) ||
-      !isNativeMessageRecord(event.data)
-    )
-      return;
-    const data = event.data;
-    const state = data.nativeState;
-    if (
-      isNativeFrameState(state) &&
-      state.deckId === deckId &&
-      (!latest || state.sessionRevision > latest.sessionRevision)
+      isNativeMessageRecord(arm) &&
+      arm.documentToken === documentToken &&
+      typeof arm.token === 'string' &&
+      arm.token.length >= 16 &&
+      arm.token.length <= 128 &&
+      !usedQaTokens.has(arm.token)
     ) {
-      if (!latest || latest.page !== state.page || latest.clickIndex !== state.clickIndex)
-        pointer.scope();
-      latest = { ...state };
-      applyLatest();
+      qaToken = arm.token;
+      return;
     }
-    if (typeof data.nativePointerCapture === 'boolean') pointer.enable(data.nativePointerCapture);
-    const replay = pointerReplay(data.nativePointerReplay);
-    if (replay) pointer.replay(replay);
-    if (data.nativePointerReplayLog) void replayLog(data.nativePointerReplayLog);
+    if (batch || !qaToken || data.nativeQaToken !== qaToken) return;
+    usedQaTokens.add(qaToken);
+    qaToken = undefined;
     if (Array.isArray(data.nativeTestPointer)) {
       for (const value of data.nativeTestPointer) {
         const sample = pointerReplay(value);
         if (sample) pointer.test(sample);
       }
     }
-    if (typeof data.nativeTestKey === 'string') {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: data.nativeTestKey,
-          repeat: !!data.repeat,
-          bubbles: true,
-        }),
-      );
+    if (typeof data.nativeTestKey === 'string' && !data.repeat) {
+      if (data.nativeTestKey === 'Escape') postKey('escape');
+      else {
+        const action = actionFor(data.nativeTestKey);
+        if (action && !editing(document.activeElement)) postKey(action);
+      }
     }
     if (typeof data.nativeTestKeyUp === 'string') {
       window.dispatchEvent(
@@ -383,6 +521,36 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
         .querySelector('#app nav button')
         ?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     }
+  }
+  window.addEventListener('message', (event: MessageEvent<unknown>) => {
+    if (
+      !event.isTrusted ||
+      event.source !== parent ||
+      (parentOrigin && event.origin !== parentOrigin) ||
+      !isNativeMessageRecord(event.data)
+    )
+      return;
+    const data = event.data;
+    const state = data.nativeState;
+    if (
+      isNativeFrameState(state) &&
+      state.deckId === deckId &&
+      (!latest || state.sessionRevision > latest.sessionRevision)
+    ) {
+      if (
+        !batch &&
+        (!latest || latest.page !== state.page || latest.clickIndex !== state.clickIndex)
+      )
+        pointer.scope();
+      latest = { ...state };
+      void applyLatest();
+    }
+    if (typeof data.nativePointerCapture === 'boolean') pointer.enable(data.nativePointerCapture);
+    if (batch && data.nativePointerReplayCancel === batch.id) batch.cancelled = true;
+    if (data.nativePointerReplayLog) queueReplayLog(data.nativePointerReplayLog);
+    const replay = pointerReplay(data.nativePointerReplay);
+    if (replay && !batch) pointer.replay(replay);
+    qaMessage(data);
   });
   async function start(): Promise<void> {
     const style = document.createElement('style');
@@ -408,30 +576,35 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
     `;
     document.head.append(style);
     const deadline = performance.now() + 12000;
-    while (!runtime()?.router || !runtime()?.slides) {
-      if (performance.now() > deadline) {
-        post({
-          nativeFailure: {
-            documentToken,
-            mount: params.get('nativeMount'),
-            message: 'native runtime hook unavailable',
-          },
-        });
-        return;
+    try {
+      while (!runtime()?.router || !runtime()?.slides) {
+        if (performance.now() > deadline) throw new Error('native runtime hook unavailable');
+        await frame();
       }
-      await frame();
+      // The hook is installed before Vue Router has read the initial URL query.
+      await bounded(runtime()!.router.isReady(), 'native runtime router did not become ready');
+    } catch (error) {
+      post({
+        nativeFailure: {
+          documentToken,
+          mount: params.get('nativeMount'),
+          message: String(error),
+        },
+      });
+      return;
     }
     ready = true;
     post({
       nativeBridgeReady: {
         protocolVersion: 1,
-        pointerProtocol: 2,
+        pointerProtocol: POINTER_PROTOCOL_CLICK_AWARE,
+        trustedInput: true,
         deckId,
         documentToken,
         mount: params.get('nativeMount'),
       },
     });
-    applyLatest();
+    void applyLatest();
   }
   if (document.readyState === 'loading')
     document.addEventListener('DOMContentLoaded', start, { once: true });

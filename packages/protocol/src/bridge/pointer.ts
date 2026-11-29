@@ -22,6 +22,7 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
   let scope: Scope | undefined;
   let enabled = false;
   let replaying = false;
+  let suspended = false;
   let dragging = false;
   let inside = false;
   let held: Held | undefined;
@@ -79,7 +80,8 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
   }
 
   function capture(kind: NativePointerSample['kind'], event?: MouseEvent): void {
-    if (preview || !enabled || replaying || !scope) return;
+    if (preview || !enabled || replaying || suspended || !scope) return;
+    if (event && !event.isTrusted) return;
     if (event && 'pointerType' in event && event.pointerType !== 'mouse') return;
     const r = rect();
     if (!r?.width || !r.height) return;
@@ -155,7 +157,9 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
     },
     true,
   );
-  window.addEventListener('blur', () => capture(dragging ? 'cancel' : 'leave'));
+  window.addEventListener('blur', (event) => {
+    if (event.isTrusted) capture(dragging ? 'cancel' : 'leave');
+  });
 
   function pointerEvent(kind: string, init: PointerEventInit): PointerEvent {
     return new PointerEvent('pointer' + kind, {
@@ -174,9 +178,12 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
     if (mouse) target.dispatchEvent(new MouseEvent('mouseup', { ...last, button, buttons: 0 }));
   }
 
+  function inScope(sample: NativePointerReplay): boolean {
+    return !preview && sample.page === scope?.page && sample.clickIndex === scope.clickIndex;
+  }
+
   function dispatch(sample: NativePointerReplay, test = false): void {
-    if (preview || !scope || sample.page !== scope.page || sample.clickIndex !== scope.clickIndex)
-      return;
+    if (!inScope(sample)) return;
     if (sample.kind === 'reset' || sample.kind === 'cancel') {
       cancel();
       return;
@@ -275,25 +282,20 @@ export function deckPointer(post: (sample: NativePointerSample) => void, preview
       }
       scope = next && { page: next.page, clickIndex: next.clickIndex };
     },
+    suspendCapture(next: boolean): void {
+      suspended = next;
+      if (suspended) {
+        pending.length = 0;
+        dragging = inside = false;
+      }
+    },
     replay(sample: NativePointerReplay): void {
       withoutCapture(() => dispatch(sample));
     },
-    async replayLog(samples: NativePointerReplay[]): Promise<boolean> {
-      if (preview || !scope) return false;
-      const current = scope;
-      replaying = true;
-      try {
-        for (const sample of samples) {
-          dispatch({ ...sample, ...current });
-          await Promise.resolve();
-        }
-      } finally {
-        replaying = false;
-      }
-      return true;
-    },
     test(sample: NativePointerReplay): void {
-      dispatch(sample, true);
+      if (!inScope(sample)) return;
+      withoutCapture(() => dispatch(sample, true));
+      if (enabled && isNativePointerSample(sample)) post(sample);
     },
   };
 }
