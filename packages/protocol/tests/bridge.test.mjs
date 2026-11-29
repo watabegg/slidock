@@ -257,7 +257,7 @@ test('capture is opt-in and groups motion and matching wheel deltas in order', a
   const content = withinSlide();
   await drawSlide(bridge);
   const ready = bridge.messages[0].nativeBridgeReady;
-  assert.equal(ready.pointerProtocol, 1);
+  assert.equal(ready.pointerProtocol, 2);
   const samples = () => bridge.messages.filter(({ nativePointer }) => nativePointer);
   bridge.control({ nativePointerCapture: true }, 'https://untrusted.test');
   bridge.event(physical('pointerdown', content));
@@ -380,4 +380,54 @@ test('cancel and reset release a mouse drag on its down target using the origina
     );
     assert.equal(target.events.at(-1).clientX, target.events[2].clientX);
   }
+});
+
+test('batch replay applies samples in order at the rendered click index without capture', async () => {
+  const bridge = createBridge();
+  await drawSlide(bridge);
+  const content = withinSlide();
+  const dispatched = content.dispatchEvent.bind(content);
+  const microtasks = [];
+  content.dispatchEvent = (event) => {
+    bridge.event(physical(event.type, content));
+    queueMicrotask(() => microtasks.push(event.type));
+    return dispatched(event);
+  };
+  bridge.target(content);
+  bridge.control({ nativePointerCapture: true });
+  bridge.control({
+    nativePointerReplayLog: {
+      id: 4,
+      samples: [
+        sample('down', { clickIndex: 7 }),
+        sample('up', { clickIndex: 8 }),
+        sample('click', { clickIndex: 9 }),
+      ],
+    },
+  });
+  await bridge.flush();
+  assert.deepEqual(
+    content.events.map(({ type }) => type),
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'],
+  );
+  assert.deepEqual(
+    microtasks,
+    content.events.map(({ type }) => type),
+  );
+  assert.equal(
+    bridge.messages.some((message) => message.nativePointer),
+    false,
+  );
+  await bridge.frame('1');
+  assert.equal(
+    bridge.messages.some((message) => message.nativePointerReplayed),
+    false,
+  );
+  await bridge.frame('1');
+  const ready = bridge.messages[0].nativeBridgeReady;
+  const replayed = bridge.messages.at(-1);
+  assert.equal(replayed.nativePointerReplayed, 4);
+  assert.equal(replayed.documentToken, ready.documentToken);
+  bridge.event(physical('pointerdown', content));
+  assert.equal(bridge.messages.at(-1).nativePointer.kind, 'down');
 });

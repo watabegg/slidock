@@ -179,16 +179,22 @@ type NativeQaElementMap = {
 
     if (snapshot.decks.some((deck) => deck.id === 'probe')) {
       let audienceRevision = -1;
+      let audienceToken: string | undefined;
+      const audienceTokens = new Set<string>();
       const unlisten = await window.__TAURI__.event.listen(
         'qa-audience-rendered',
         ({ payload }) => {
-          audienceRevision = Math.max(audienceRevision, payload);
+          audienceTokens.add(payload.documentToken);
+          if (payload.sessionRevision < audienceRevision) return;
+          audienceRevision = payload.sessionRevision;
+          audienceToken = payload.documentToken;
         },
       );
       const audienceRendered = () =>
         until(() => audienceRevision === poc.getState().sessionRevision);
       await rendered();
       check('bridge supports pointer forwarding', poc.frames.pointerSupported());
+      check('bridge supports resync', poc.frames.resyncSupported());
       const sample = (
         kind: NativePointerSample['kind'],
         fields: Partial<NativePointerSample> = {},
@@ -224,58 +230,135 @@ type NativeQaElementMap = {
         await operation();
         await sleep(350);
       };
-      await phase('hidden', async () => {
-        check('capture stays disabled with slideshow hidden', !poc.forwarding());
-        const input = {
-          ...sample('wheel', { dy: -120 }),
-          deckId: 'probe',
-          epoch: Date.now(),
-          seq: 1,
-        };
-        check(
-          'Rust rejects forwarding while hidden',
-          !(await poc.invoke('pointer_forward', { input })),
-        );
-        pointer(sample('move', { buttons: 0 }));
-      });
-      await poc.invoke('slideshow_apply', { displayIndex: null, fullscreen: false });
-      await until(() => poc.forwarding());
-      await audienceRendered();
-      await phase('drag', drag);
-      await phase('wheel', wheel);
-      await poc.invoke('capture', { label: 'audience', name: 'forward-dot', focus: false });
-      await phase('off', async () => {
-        const toggle = button('toggleForwarding');
-        if (toggle) toggle.click();
-        else poc.toggleForwarding();
-        await until(() => !poc.forwarding());
-        check('toggle OFF stops capture', !poc.forwarding());
-        wheel();
-      });
-      await phase('on', () => {
-        poc.toggleForwarding();
-        check('toggle ON restarts capture', poc.forwarding());
-        wheel();
-      });
-      await phase('blackout', async () => {
-        await poc.action('toggleBlackout');
-        check('capture stays active during blackout', poc.getState().blackout && poc.forwarding());
-        await drag();
-      });
-      await poc.action('toggleBlackout');
-      await phase('page-reset', async () => {
-        pointer(sample('down'));
-        await sleep(250);
-        await poc.action('next');
+      const click = () => pointer(sample('click', { u: 0.48, v: 0.48 }));
+      const changePage = async (direction: 'next' | 'previous') => {
+        await poc.action(direction);
         await rendered();
         await audienceRendered();
-        check('changed to button slide', poc.getState().page === 2);
-      });
-      await phase('click', () => pointer(sample('click', { u: 0.48, v: 0.48 })));
+      };
+      const resume = async (expectReload: boolean, immediateClick = false) => {
+        const token = audienceToken;
+        const loads = audienceTokens.size;
+        poc.toggleForwarding();
+        if (immediateClick) click();
+        if (expectReload) await until(() => audienceToken !== token);
+        await sleep(350);
+        check(
+          expectReload
+            ? 'resync replaces the audience document once'
+            : 'resume keeps the audience document',
+          audienceTokens.size === loads + Number(expectReload) &&
+            (audienceToken !== token) === expectReload,
+        );
+      };
+      const missedClicks = async () => {
+        poc.toggleForwarding();
+        // Capture remains enabled via the input log even though the live sender is disabled.
+        await sleep(100);
+        click();
+        click();
+        await sleep(150);
+      };
+      const resyncEnabled = poc.resyncEnabled();
+      check(
+        'host reads the saved resync preference at startup',
+        (await poc.invoke('settings_get')).resyncOnResume === resyncEnabled,
+      );
+      if (resyncEnabled) {
+        await poc.invoke('slideshow_apply', { displayIndex: null, fullscreen: false });
+        await until(() => poc.forwarding());
+        await audienceRendered();
+        await changePage('next');
+        await phase('resync-seed-button', click);
+        await changePage('previous');
+        await phase('resync-off-camera', async () => {
+          poc.toggleForwarding();
+          await drag();
+          wheel();
+        });
+        await phase('resync-camera', () => resume(true));
+        await phase('resync-other-page', () => changePage('next'));
+        await phase('resync-other-page-live', click);
+        await phase('resync-off-button', missedClicks);
+        await phase('resync-button', () => resume(true, true));
+        await phase('resync-no-input', async () => {
+          poc.toggleForwarding();
+          await resume(false);
+        });
+        await poc.action('toggleBlackout');
+        await audienceRendered();
+        await phase('resync-blackout-off', missedClicks);
+        await phase('resync-blackout', () => resume(true, true));
+        await poc.invoke('capture', { label: 'audience', name: 'resync-blackout', focus: false });
+        await poc.action('toggleBlackout');
+        await audienceRendered();
+        await poc.invoke('capture', { label: 'audience', name: 'resync-resumed', focus: false });
+      } else {
+        await phase('hidden', async () => {
+          check('capture stays disabled with slideshow hidden', !poc.forwarding());
+          const input = {
+            ...sample('wheel', { dy: -120 }),
+            deckId: 'probe',
+            epoch: Date.now(),
+            seq: 1,
+          };
+          check(
+            'Rust rejects forwarding while hidden',
+            !(await poc.invoke('pointer_forward', { input })),
+          );
+          pointer(sample('move', { buttons: 0 }));
+        });
+        await poc.invoke('slideshow_apply', { displayIndex: null, fullscreen: false });
+        await until(() => poc.forwarding());
+        await audienceRendered();
+        await phase('drag', drag);
+        await phase('wheel', wheel);
+        await poc.invoke('capture', { label: 'audience', name: 'forward-dot', focus: false });
+        await phase('off', async () => {
+          const toggle = button('toggleForwarding');
+          if (toggle) toggle.click();
+          else poc.toggleForwarding();
+          await until(() => !poc.forwarding());
+          check('toggle OFF stops capture', !poc.forwarding());
+          wheel();
+        });
+        await phase('on', () => {
+          poc.toggleForwarding();
+          check('toggle ON restarts capture', poc.forwarding());
+          wheel();
+        });
+        await phase('blackout', async () => {
+          await poc.action('toggleBlackout');
+          check(
+            'capture stays active during blackout',
+            poc.getState().blackout && poc.forwarding(),
+          );
+          await drag();
+        });
+        await poc.action('toggleBlackout');
+        await phase('page-reset', async () => {
+          pointer(sample('down'));
+          await sleep(250);
+          await poc.action('next');
+          await rendered();
+          await audienceRendered();
+          check('changed to button slide', poc.getState().page === 2);
+        });
+        await phase('click', click);
+        await phase('no-resync-off-button', missedClicks);
+        await phase('no-resync-button', () => resume(false, true));
+      }
       await poc.invoke('slideshow_end');
       await until(() => !poc.forwarding());
+      await poc.setResync(!resyncEnabled);
+      check(
+        'resync preference is saved and applied',
+        (await poc.invoke('settings_get')).resyncOnResume === !resyncEnabled &&
+          poc.resyncEnabled() === !resyncEnabled,
+      );
+      await poc.setResync(resyncEnabled);
       unlisten();
-      await report({ complete: true, assertions });
+      await report({ complete: true, assertions, resyncEnabled });
       return;
     }
 

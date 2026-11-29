@@ -17,7 +17,7 @@ enum Kind {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct PointerForward {
+struct PointerSample {
     kind: Kind,
     u: f64,
     v: f64,
@@ -50,11 +50,33 @@ pub struct PointerForward {
         skip_serializing_if = "Option::is_none"
     )]
     delta_mode: Option<u8>,
-    deck_id: String,
     page: usize,
     click_index: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PointerForward {
+    #[serde(flatten)]
+    sample: PointerSample,
+    deck_id: String,
     epoch: u64,
     seq: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PointerResync {
+    deck_id: String,
+    epoch: u64,
+    seq: u64,
+    index: usize,
+    count: usize,
+    samples: Vec<PointerSample>,
+}
+
+fn valid_sequence(epoch: u64, seq: u64) -> bool {
+    epoch <= MAX_SAFE_INTEGER && (1..=MAX_SAFE_INTEGER).contains(&seq)
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
@@ -63,8 +85,8 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(input).map(Some)
 }
 
-impl PointerForward {
-    pub fn validate(&self) -> bool {
+impl PointerSample {
+    fn validate(&self) -> bool {
         let deltas = [self.dx, self.dy, self.dz];
         let valid_wheel = if self.kind == Kind::Wheel {
             deltas
@@ -85,15 +107,33 @@ impl PointerForward {
             && self.buttons <= 31
             && self.mods <= 15
             && (1..=MAX_SAFE_INTEGER).contains(&(self.page as u64))
-            && self.epoch <= MAX_SAFE_INTEGER
-            && (1..=MAX_SAFE_INTEGER).contains(&self.seq)
             && valid_wheel
+    }
+}
+
+impl PointerForward {
+    pub fn validate(&self) -> bool {
+        valid_sequence(self.epoch, self.seq) && self.sample.validate()
     }
 
     pub fn in_scope(&self, session: &Session) -> bool {
         self.deck_id == session.deck_id
-            && self.page == session.page
-            && self.click_index == session.click_index
+            && self.sample.page == session.page
+            && self.sample.click_index == session.click_index
+    }
+}
+
+impl PointerResync {
+    pub fn validate(&self) -> bool {
+        valid_sequence(self.epoch, self.seq)
+            && (1..=10).contains(&self.count)
+            && self.index < self.count
+            && self.samples.len() <= 2_000
+            && self.samples.iter().all(PointerSample::validate)
+    }
+
+    pub fn in_scope(&self, session: &Session) -> bool {
+        self.deck_id == session.deck_id
     }
 }
 
@@ -116,24 +156,24 @@ mod tests {
         assert!(input.validate());
         for val in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 5.1, -4.1] {
             assert!(
-                !PointerForward {
+                !PointerSample {
                     u: val,
-                    ..input.clone()
+                    ..input.sample.clone()
                 }
                 .validate()
             );
         }
         assert!(
-            !PointerForward {
+            !PointerSample {
                 h: 0.0,
-                ..input.clone()
+                ..input.sample.clone()
             }
             .validate()
         );
         assert!(
-            !PointerForward {
+            !PointerSample {
                 dx: Some(0.0),
-                ..input.clone()
+                ..input.sample.clone()
             }
             .validate()
         );
@@ -144,21 +184,21 @@ mod tests {
             }
             .validate()
         );
-        let wheel = PointerForward {
+        let wheel = PointerSample {
             kind: Kind::Wheel,
             dy: Some(-120.0),
-            ..input
+            ..input.sample
         };
         assert!(wheel.validate());
         assert!(
-            !PointerForward {
+            !PointerSample {
                 dy: Some(f64::NAN),
                 ..wheel.clone()
             }
             .validate()
         );
         assert!(
-            !PointerForward {
+            !PointerSample {
                 delta_mode: Some(3),
                 ..wheel
             }
@@ -177,6 +217,42 @@ mod tests {
             payload[key] = value;
             assert!(serde_json::from_value::<PointerForward>(payload).is_err());
         }
+    }
+
+    #[test]
+    fn validates_resync_chunks_and_nested_samples() {
+        let input: PointerForward = serde_json::from_value(sample()).unwrap();
+        let mut chunk = PointerResync {
+            deck_id: input.deck_id,
+            epoch: input.epoch,
+            seq: input.seq,
+            index: 9,
+            count: 10,
+            samples: vec![input.sample; 2_000],
+        };
+        assert!(chunk.validate());
+        chunk.samples.push(chunk.samples[0].clone());
+        assert!(!chunk.validate());
+        chunk.samples.truncate(1);
+        chunk.samples[0].u = 6.0;
+        assert!(!chunk.validate());
+        chunk.samples.clear();
+        chunk.count = 9;
+        assert!(!chunk.validate());
+        chunk.count = 11;
+        assert!(!chunk.validate());
+        chunk.count = 0;
+        assert!(!chunk.validate());
+        chunk.count = 10;
+        assert!(chunk.validate());
+        chunk.seq = 0;
+        assert!(!chunk.validate());
+        let mut payload = serde_json::to_value(&chunk).unwrap();
+        payload["extra"] = json!(true);
+        assert!(serde_json::from_value::<PointerResync>(payload).is_err());
+        let mut payload = serde_json::to_value(&chunk).unwrap();
+        payload["samples"] = json!([sample()]);
+        assert!(serde_json::from_value::<PointerResync>(payload).is_err());
     }
 
     #[test]

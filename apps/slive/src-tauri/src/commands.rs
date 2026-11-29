@@ -1,6 +1,6 @@
 use serde::Serialize;
 use slive::config::ConfigWriteLock;
-use slive::input_forward::PointerForward;
+use slive::input_forward::{PointerForward, PointerResync};
 use slive::local_notes::LocalNotesDocument;
 use slive_core::{
     Action, Controller, Deck, DeckSwitch, Input, NotesDocument, Session, SidecarNotes,
@@ -189,6 +189,31 @@ pub(crate) fn pointer_forward(
     if !input.validate() {
         return Err(UiErrorCode::InvalidRequest.into());
     }
+    emit_pointer(&app, &state, &input, |session| input.in_scope(session))
+}
+
+#[tauri::command]
+pub(crate) fn pointer_resync(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: tauri::State<Runtime>,
+    input: serde_json::Value,
+) -> Result<bool, UiError> {
+    require_presenter(&window).map_err(|_| UiErrorCode::Forbidden)?;
+    let input: PointerResync =
+        serde_json::from_value(input).map_err(|_| UiErrorCode::InvalidRequest)?;
+    if !input.validate() {
+        return Err(UiErrorCode::InvalidRequest.into());
+    }
+    emit_pointer(&app, &state, &input, |session| input.in_scope(session))
+}
+
+fn emit_pointer(
+    app: &tauri::AppHandle,
+    state: &Runtime,
+    input: &(impl serde::Serialize + Clone),
+    in_scope: impl FnOnce(&Session) -> bool,
+) -> Result<bool, UiError> {
     let slideshow = state
         .slideshow
         .lock()
@@ -199,11 +224,11 @@ pub(crate) fn pointer_forward(
         .map_err(|_| UiErrorCode::Unavailable)?;
     if slideshow.state.actual.visible != Some(true)
         || controller.deck_switch.is_pending()
-        || !input.in_scope(&controller.session)
+        || !in_scope(&controller.session)
     {
         return Ok(false);
     }
-    app.emit_to("audience", "pointer-forward", &input)
+    app.emit_to("audience", "pointer-forward", input)
         .map_err(|_| UiErrorCode::Unavailable)?;
     Ok(true)
 }
@@ -546,7 +571,14 @@ pub(crate) fn viewer_ready(window: WebviewWindow, report: serde_json::Value) -> 
             .and_then(serde_json::Value::as_u64)
     {
         window
-            .emit_to("presenter", "qa-audience-rendered", revision)
+            .emit_to(
+                "presenter",
+                "qa-audience-rendered",
+                serde_json::json!({
+                    "sessionRevision": revision,
+                    "documentToken": report["documentToken"],
+                }),
+            )
             .map_err(|error| error.to_string())?;
     }
     Ok(())
@@ -632,6 +664,21 @@ pub(crate) fn settings_theme(
         .map_err(|_| "外観を変更できませんでした")?;
     Ok(())
 }
+#[tauri::command]
+pub(crate) fn settings_resync(
+    window: WebviewWindow,
+    state: tauri::State<Runtime>,
+    enabled: bool,
+) -> Result<(), String> {
+    require_presenter(&window)?;
+    let base = &state.base_config_path;
+    let path = slive::preferences::path(base);
+    let _lock = ConfigWriteLock::acquire(&path)?;
+    let mut prefs = slive::preferences::load(base)?;
+    prefs.resync_on_resume = enabled;
+    slive::preferences::write_json(&path, &prefs)
+}
+
 #[tauri::command]
 pub(crate) async fn settings_connect(
     window: WebviewWindow,

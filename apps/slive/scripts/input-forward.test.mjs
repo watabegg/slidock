@@ -172,3 +172,109 @@ test('cursor point accounts for a centered letterbox', () => {
   assert.ok(Math.abs(point.h - 540.7) < 0.05);
   assert.equal(slidePoint(960, 600, 980 / 552, -0.1, 0), null);
 });
+
+test('resync serializes a reset, bounded chunks and newly queued live input', async () => {
+  const sent = [];
+  const sender = new ForwardSender(
+    async (input) => (sent.push(input), true),
+    async (input) => (sent.push(input), true),
+  );
+  const history = Array.from({ length: 4_001 }, (_, i) => sample('click', { page: i + 1 }));
+  const result = sender.resync(history, scope);
+  sender.sample(sample('move'), scope);
+  sender.sample(sample('move', { u: 0.6 }), scope);
+  sender.sample(sample('click'), scope);
+  assert.equal(await result, 'sent');
+  await tick();
+  assert.equal(sent[0].kind, 'leave');
+  assert.deepEqual(
+    sent.slice(1, 4).map(({ index, count, samples }) => [index, count, samples.length]),
+    [
+      [0, 3, 2000],
+      [1, 3, 2000],
+      [2, 3, 1],
+    ],
+  );
+  assert.deepEqual(
+    sent.slice(1, 4).flatMap(({ samples }) => samples),
+    history,
+  );
+  assert.deepEqual(
+    sent.slice(4).map(({ kind, u }) => [kind, u]),
+    [
+      ['move', 0.6],
+      ['click', 0.5],
+    ],
+  );
+  assert.deepEqual(
+    sent.map(({ seq }) => seq),
+    [1, 2, 3, 4, 5, 6],
+  );
+  assert.equal(new Set(sent.map(({ epoch }) => epoch)).size, 1);
+});
+
+for (const result of ['refused', 'interrupted']) {
+  test(`a resync that is ${result} drops its unsent chunks and allows live input`, async () => {
+    const live = [];
+    const chunks = [];
+    let finish;
+    const sender = new ForwardSender(
+      async (input) => (live.push(input), true),
+      (input) => {
+        chunks.push(input);
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    );
+    const pending = sender.resync(Array(2_001).fill(sample('click')), scope);
+    await tick();
+    assert.equal(chunks.length, 1);
+    if (result === 'interrupted') sender.reset(scope);
+    sender.sample(sample('click'), scope);
+    finish(result !== 'refused');
+    assert.equal(await pending, result);
+    await tick();
+    assert.equal(chunks.length, 1);
+    assert.equal(live.at(-1).kind, 'click');
+    assert.equal(live.at(-1).epoch - chunks[0].epoch, Number(result === 'interrupted'));
+  });
+}
+
+test('receiver assembles only ordered chunks of the same epoch, count and deck', () => {
+  const received = [];
+  const receiver = new ForwardReceiver({
+    resync: (samples) => received.push(samples),
+    replay() {},
+    show() {},
+    hide() {},
+    viewport: () => ({ width: 960, height: 600 }),
+  });
+  const deliver = (epoch, seq, index, count = 2, deckId = scope.deckId) =>
+    receiver.receive(
+      {
+        epoch,
+        seq,
+        index,
+        count,
+        deckId,
+        samples: [sample('click', { page: 2 + index })],
+      },
+      scope,
+    );
+  deliver(1, 1, 0);
+  deliver(1, 2, 2);
+  deliver(1, 3, 1);
+  deliver(2, 1, 0);
+  deliver(2, 2, 1, 3);
+  deliver(3, 1, 0);
+  receiver.reset(scope);
+  deliver(3, 2, 1);
+  deliver(4, 1, 0, 2, 'different');
+  deliver(4, 2, 1);
+  assert.deepEqual(received, []);
+  deliver(5, 1, 0);
+  deliver(4, 3, 0, 1);
+  deliver(5, 2, 1);
+  assert.deepEqual(received, [[sample('click', { page: 2 }), sample('click', { page: 3 })]]);
+});

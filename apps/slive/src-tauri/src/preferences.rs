@@ -22,6 +22,8 @@ pub enum Theme {
 pub struct Preferences {
     pub theme: Theme,
     pub remote: Option<LocalConfig>,
+    #[serde(default)]
+    pub resync_on_resume: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +32,7 @@ pub struct View {
     pub connection: &'static str,
     pub url: String,
     pub local_available: bool,
+    pub resync_on_resume: bool,
 }
 pub fn path(base: &Path) -> PathBuf {
     let name = base.file_name().unwrap_or_default().to_string_lossy();
@@ -44,6 +47,7 @@ pub fn load(base: &Path) -> Result<Preferences, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Preferences {
             theme: Theme::Light,
             remote: None,
+            resync_on_resume: false,
         }),
         Err(_) => Err("設定を読み込めませんでした".into()),
     }
@@ -72,6 +76,7 @@ pub fn view(base: &Path, preferences: &Preferences) -> Result<View, String> {
     });
     Ok(View {
         theme: preferences.theme,
+        resync_on_resume: preferences.resync_on_resume,
         connection: if remote.is_some() { "web" } else { "local" },
         url: remote
             .and_then(|config| config.viewer_origin.clone())
@@ -218,12 +223,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("local.json");
         fs::write(&base, "original").unwrap();
-        let prefs = Preferences {
-            theme: Theme::Dark,
-            remote: None,
-        };
+        assert!(!load(&base).unwrap().resync_on_resume);
+        fs::write(path(&base), r#"{"theme":"dark","remote":null}"#).unwrap();
+        let mut prefs = load(&base).unwrap();
+        assert!(!prefs.resync_on_resume);
+        prefs.resync_on_resume = true;
         write_json(&path(&base), &prefs).unwrap();
-        assert!(matches!(load(&base).unwrap().theme, Theme::Dark));
+        let loaded = load(&base).unwrap();
+        assert!(matches!(loaded.theme, Theme::Dark));
+        assert!(loaded.resync_on_resume);
         assert_eq!(fs::read_to_string(&base).unwrap(), "original");
         assert_eq!(active_config(&base, &prefs).unwrap(), base);
     }
