@@ -13,8 +13,8 @@ import { archiveRuntime } from './runtime.js';
 
 const MAX_SLIDES = 100;
 export const REVISION_METADATA_VERSION = `native-click-metadata-v${COMPILER_POLICY_VERSION}`;
-export const MAX_PUBLICATION_ASSETS = Number.MAX_SAFE_INTEGER;
-export const MAX_ASSET_NAME_BYTES = Number.MAX_SAFE_INTEGER;
+export const MAX_PUBLICATION_ASSETS = 128;
+export const MAX_ASSET_NAME_BYTES = 240;
 const DEFAULT_THEME = '@slidev/theme-default';
 
 export interface PublishResult {

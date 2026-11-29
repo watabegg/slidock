@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { deflateSync } from 'node:zlib';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createDurableObjectPublicationJobStore } from '@slidock/adapter-cloudflare';
+import { COMPILER_CONTRACT_VERSION } from '@slidock/server';
 import { artifactRoot, experiment, startHarness } from './harness.mjs';
 
 const workerName = 'slidev-workers-poc';
@@ -230,7 +231,7 @@ try {
     inputHash,
     profileDigest: firstWorker.profileDigest,
     runtimeId: runtime.id,
-    compilerContractVersion: 'native-click-metadata-v1',
+    compilerContractVersion: COMPILER_CONTRACT_VERSION,
     thumbnail: 'none',
     viewTokenHash: 'restart-fixture-view-token-hash',
     viewExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -274,7 +275,7 @@ try {
     requestHash: 'lease-fencing-request-hash',
     profileDigest,
     runtimeId: runtime.id,
-    compilerContractVersion: 'native-click-metadata-v1',
+    compilerContractVersion: COMPILER_CONTRACT_VERSION,
     thumbnail: 'none',
     viewTokenHash: 'lease-fencing-view-token-hash',
     viewExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -391,7 +392,7 @@ try {
     inputHash: autoHash,
     profileDigest: resumedWorker.profileDigest,
     runtimeId: runtime.id,
-    compilerContractVersion: 'native-click-metadata-v1',
+    compilerContractVersion: COMPILER_CONTRACT_VERSION,
     thumbnail: 'auto',
     viewTokenHash: 'auto-thumbnail-no-browser-view-token-hash',
     viewExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -460,7 +461,7 @@ try {
     inputHash: createHash('sha256').update(screenshotInput).digest('hex'),
     profileDigest: thumbnailWorker.profileDigest,
     runtimeId: runtime.id,
-    compilerContractVersion: 'native-click-metadata-v1',
+    compilerContractVersion: COMPILER_CONTRACT_VERSION,
     thumbnail: 'auto',
     viewTokenHash: 'synthetic-browser-success-view-token-hash',
     viewExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),

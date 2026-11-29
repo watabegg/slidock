@@ -7,6 +7,7 @@ import {
   publishDeck,
   runtimeSnapshotFromManifest,
 } from '../dist/index.js';
+import { readRuntimeFile } from '../dist/runtime.js';
 import { compileResult, memoryOptions } from './support.mjs';
 
 async function hash(body) {
@@ -58,6 +59,16 @@ function source(options, fixture) {
 }
 async function publish(options, text = '# Same', compiler = compileResult) {
   return publishDeck(options, 'group/deck', { markdown: text }, compiler);
+}
+
+function trackRuntimeGets(options) {
+  const get = options.artifacts.get;
+  const keys = [];
+  options.artifacts.get = (key) => {
+    if (key.startsWith('runtime-index/') || key.startsWith('runtimes/')) keys.push(key);
+    return get(key);
+  };
+  return keys;
 }
 
 test('descriptor validation keeps old builds and rejects malformed or unsafe snapshots', async () => {
@@ -135,8 +146,10 @@ test('archive is ready before release, immutable, reusable and separates identic
   assert.ok(readyWrite > 0 && readyWrite < firstRelease);
   assert.equal(requestsA.length, fixtureA.snapshot.files.length);
   const before = new Map([...values].map(([key, value]) => [key, [...value.bytes]]));
+  const runtimeGets = trackRuntimeGets(options);
   const retried = await publish(options);
   assert.equal(retried.cached, true);
+  assert.deepEqual(runtimeGets, [`runtime-index/${fixtureA.snapshot.id}.json`]);
   assert.equal(requestsA.length, fixtureA.snapshot.files.length);
   const fixtureB = await runtime('b'.repeat(64), 'B');
   source(options, fixtureB);
@@ -201,11 +214,15 @@ test('source failure, incorrect bytes, existing object collisions and descriptor
       options.loadRuntime = async () => {
         throw new Error('secret');
       };
+    const runtimeGets = trackRuntimeGets(options);
     await assert.rejects(
       publish(options),
       (error) => error.phase === 'storage' && !error.message.includes('secret'),
       mode,
     );
+    if (mode === 'descriptor') {
+      assert.deepEqual(runtimeGets, [`runtime-index/${fixture.snapshot.id}.json`]);
+    }
     assert.equal(current.get('group/deck').title, 'Previous', mode);
     assert.equal(
       [...values.keys()].some((key) => key.startsWith('releases/')),
@@ -324,7 +341,27 @@ test('malformed runtime descriptor and missing pinned HTML return 503', async ()
   }
 });
 
-test('legacy loader absence or undefined preserves hash, compiler imports and static response bytes', async () => {
+test('publication trusts the ready marker after deletion and pinned reads fail with 503', async () => {
+  const { options, values } = memoryOptions();
+  const fixture = await runtime();
+  const requests = source(options, fixture);
+  await publish(options);
+  const { id } = fixture.snapshot;
+  values.delete(`runtimes/${id}/index.html`);
+  const runtimeGets = trackRuntimeGets(options);
+  const release = await publish(options, '# A new revision');
+  assert.equal(release.published, true);
+  assert.equal(release.cached, false);
+  assert.deepEqual(runtimeGets, [`runtime-index/${id}.json`]);
+  await assert.rejects(readRuntimeFile(options.artifacts, id, 'index.html'), { status: 503 });
+  const response = await createHubServer(options).fetch(
+    new Request(`http://localhost${release.manifest.entry}`),
+  );
+  assert.equal(response.status, 503);
+  assert.equal(requests.length, fixture.snapshot.files.length);
+});
+
+test('legacy loader absence or undefined uses the current compiler salt and static response bytes', async () => {
   const a = memoryOptions();
   const first = await publish(a.options);
   const b = memoryOptions();
@@ -333,7 +370,7 @@ test('legacy loader absence or undefined preserves hash, compiler imports and st
   assert.equal(second.manifest.revision, first.manifest.revision);
   assert.equal(first.manifest.runtimeId, undefined);
   assert.equal(
-    await hash(JSON.stringify(['profile-digest', 'native-click-metadata-v1', '# Same', {}])),
+    await hash(JSON.stringify(['profile-digest', 'native-click-metadata-v2', '# Same', {}])),
     first.manifest.revision,
   );
   const response = await createHubServer(a.options).fetch(
@@ -455,20 +492,6 @@ test('legacy HTML fixes relative assets at nested routes, selects revision metad
     assert.equal(await head.text(), '');
     const root = await server.fetch(new Request('http://localhost/'));
     assert.equal(await root.text(), html, 'root catalog remains unchanged');
-  }
-});
-
-test('a ready marker cannot hide missing or conflicting archive bytes before republishing', async () => {
-  for (const corrupt of ['missing', 'bytes']) {
-    const { options, current, values } = memoryOptions();
-    const fixture = await runtime();
-    source(options, fixture);
-    const first = await publish(options, '# First');
-    const key = `runtimes/${fixture.snapshot.id}/assets/app.css`;
-    if (corrupt === 'missing') values.delete(key);
-    else await options.artifacts.put(key, 'corrupt');
-    await assert.rejects(publish(options, '# Second'), /Could not preserve/);
-    assert.equal(current.get('group/deck').revision, first.manifest.revision);
   }
 });
 

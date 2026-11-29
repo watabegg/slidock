@@ -289,6 +289,75 @@ test('rejects executable scripts and unsupported style preprocessors explicitly'
   );
 });
 
+test('rejects unsafe HTML attributes, elements and Markdown URLs with the slide number', async () => {
+  const examples = [
+    ['<img src="./fixture.png" OnErRoR="fixture">', 'onerror'],
+    ['<div onCUSTOM>Fixture</div>', 'oncustom'],
+    ["<a HREF=' j&#x61;v&Tab;ascript&colon;fixture'>Fixture</a>", 'href'],
+    ['<img src="vb&#115;cript:fixture">', 'src'],
+    ['<svg><a xlink:href="&#106;avascript:fixture">Fixture</a></svg>', 'xlink:href'],
+    ['<form action="d&#x61;ta&colon;text/HTML,fixture"></form>', 'action'],
+    [
+      '<button formaction="data:image/svg+xml;charset=utf-8,fixture">Fixture</button>',
+      'formaction',
+    ],
+    ['<img srcset="./safe.png 1x, data:image/svg+xml,fixture 2x">', 'srcset'],
+    ['<img srcset="./safe.png, javascript:fixture">', 'srcset'],
+    ['<link imagesrcset="data:text/html,fixture">', 'imagesrcset'],
+    ['<iframe srcdoc="fixture"></iframe>', 'srcdoc'],
+    ['<OBJECT data="./fixture.txt"></OBJECT>', '<object>'],
+    ['<EMBED src="./fixture.txt">', '<embed>'],
+    ['<SCRIPT>fixture</SCRIPT>', '<script>'],
+    ['[Fixture](java&#x73;cript&colon;fixture)', 'href'],
+    ['[Fixture](<jav&#9;ascript:fixture>)', 'href'],
+    ['![Fixture](data:image/svg+xml,fixture)', 'src'],
+  ];
+  for (const [source, attribute] of examples) {
+    await assert.rejects(
+      compileDeck({ markdown: '# Intro\n\n---\n\n# Fixture\n\n' + source, deckId: 'policy' }),
+      (error) => error.message.startsWith('Slide 2 ') && error.message.includes(attribute),
+      source,
+    );
+  }
+});
+
+test('allows Vue behavior, ordinary URLs and escaped markup in code samples', async () => {
+  const result = await compileDeck({
+    deckId: 'policy',
+    markdown: [
+      '# Policy',
+      '',
+      '<div v-if="true" v-click style="color: red" v-html="String(\'<script>\')"></div>',
+      '<button v-for="key in [1]" :key="key" @click="$nav.next()">Next</button>',
+      '<a :href="$frontmatter.url">Bound URL</a>',
+      '<img :src="$frontmatter.image">',
+      '<img srcset="data:image/png;base64,ABC 1x, ./fixture.png 2x">',
+      '<a href="http://example.test/">HTTP</a>',
+      '<a href="https://example.test/">HTTPS</a>',
+      '<a href="mailto:foo@example.test">Email</a>',
+      '<a href="#policy">Anchor</a>',
+      '<a href="./fixture.txt">Relative</a>',
+      '<p title="javascript:fixture">URL as text</p>',
+      '',
+      '`<embed>`',
+      '',
+      '~~~html',
+      '<script>{{ incomplete</script>',
+      '<img OnErRoR="fixture" src="javascript:fixture">',
+      '~~~',
+    ].join('\n'),
+  });
+  for (const text of [
+    'onClick',
+    'OnErRoR',
+    'mailto:foo@example.test',
+    '"color":"red"',
+    '<embed>',
+  ]) {
+    assert.ok(result.slides[0].code.includes(text), text);
+  }
+});
+
 test('rejects Slidev source includes and compiles named-slot shorthand', async () => {
   await assert.rejects(
     compileDeck({ markdown: '---\nsrc: ./included.md\n---\n# Page', deckId: 'include' }),
