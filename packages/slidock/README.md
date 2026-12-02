@@ -17,7 +17,7 @@
 
 新しい設定と `create` / `dev` / `build` / `preview` / `check` の使い方は [フレームワーク利用ガイド](https://github.com/watabegg/slidock/blob/main/docs/guides/framework.md) を参照してください。ライセンスは [MIT](LICENSE) です。
 
-利用方法は [Node API](../../docs/guides/slidock-service.md)、[Web フロントエンド API](../../docs/guides/web-customization.md)、[公開ジョブ](../../docs/guides/publication-jobs.md) を参照してください。npm への一般公開は未実施です。
+利用方法は [Node API](https://github.com/watabegg/slidock/blob/main/docs/guides/slidock-service.md)、[Web フロントエンド API](https://github.com/watabegg/slidock/blob/main/docs/guides/web-customization.md)、[公開ジョブ](https://github.com/watabegg/slidock/blob/main/docs/guides/publication-jobs.md) を参照してください。
 
 ## リポジトリ内で動かす
 

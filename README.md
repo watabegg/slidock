@@ -41,7 +41,7 @@ pnpm dev:slidock
 
 `dev:slidock` は資料ごとの Slidev 開発サーバーを使います。共通バンドルを生成した結果を確認するには、`pnpm build:slidock` の後に `pnpm preview:slidock` を使います。このデモはテーマごとに互換グループが分かれます。同一テーマの複数資料を使う検証用データは `examples/fixtures/` にあります。
 
-新しい設定ファイルと CLI の使い方は [フレームワーク利用ガイド](docs/guides/framework.md) を参照してください。Vue ホームの自動読み込みと `/slides/` 配信は [追加ガイド](docs/guides/pages-subpath.md) を参照してください。npm への一般公開はまだ行っていません。
+新しい設定ファイルと CLI の使い方は [フレームワーク利用ガイド](docs/guides/framework.md) を参照してください。Vue ホームの自動読み込みと `/slides/` 配信は [追加ガイド](docs/guides/pages-subpath.md) を参照してください。`@slidock/slidock`、`@slidock/protocol`、`@slidock/slidev-adapter` は npm で公開しています。
 
 自分のサイトへ組み込む場合は [Node API](docs/guides/slidock-service.md) と [Web フロントエンド API](docs/guides/web-customization.md) を参照してください。
 
@@ -106,7 +106,7 @@ HUB_ALLOW_LOCAL_MUTATIONS=true pnpm dev:server
 
 本リポジトリは開発途上にあり、以下の項目は未完了または未検証です。
 
-- **パッケージとアプリの配布**: npm への一般公開および Slive のネイティブインストーラー作成は未整備です。
+- **アプリの配布**: Slive のネイティブインストーラーは未整備です。
 - **未検証の環境**: Windows 環境、物理的な 2 画面環境、実際の Cloudflare Access と連携した動作は未検証です。
 - **クラウド配備**: 実際のクラウド環境への配備および受け入れ検証は未完了です。
 - **UI とアセット**: UI すべての刷新が完了したわけではなく、Web UI の改善は引き続き必要です。両アプリのアイコンと favicon は採用済みです。
