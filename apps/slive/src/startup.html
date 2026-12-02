@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost https://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Slive</title>
+    <style>
+      body {
+        margin: 32px;
+        font: 16px/1.6 system-ui, sans-serif;
+        color: #1f2430;
+        background: #ffffff;
+      }
+      h1 { font-size: 24px; }
+      label { display: block; margin-bottom: 8px; }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 10px;
+        font: inherit;
+        border: 1px solid #b9c1cc;
+        border-radius: 6px;
+      }
+      button {
+        margin-top: 20px;
+        padding: 10px 28px;
+        font: inherit;
+        border: 0;
+        border-radius: 6px;
+        background: #1a6675;
+        color: white;
+        cursor: pointer;
+      }
+      button:disabled { opacity: .5; cursor: wait; }
+      :focus-visible {
+        outline: 2px solid #1a6675;
+        outline-offset: 3px;
+      }
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        font: inherit;
+        user-select: text;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Slive</h1>
+    <form id="connect-form" novalidate>
+      <label for="site-url">Slidock の URL</label>
+      <input
+        id="site-url"
+        type="url"
+        placeholder="https://example.com/"
+        autocomplete="url"
+        spellcheck="false"
+        aria-describedby="message"
+        required
+        autofocus
+      />
+      <button id="connect" type="submit">接続</button>
+    </form>
+    <pre id="message" role="status" aria-live="polite"></pre>
+    <script src="startup.js"></script>
+  </body>
+</html>

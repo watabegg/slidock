@@ -356,3 +356,37 @@ frontmatter の `background`・`backgroundImage` と `image`・`imageXxx` に `.
 設定ファイルへの同時書き込みによる破損を防ぐため、正規化した親パスに永続的なサイドカーファイル `configPath.lock` を配置し、Rust の `File::try_lock` と Node の `fs-ext-extra-prebuilt@2.2.17` による `flockSync('exnb')`（Unix の `flock`、Windows の `LockFileEx`）で排他制御を行います。このロックは `prepare`、`connect`、およびローカルノートの書き込み処理で共通して使用します。
 
 Node 側では、ノンブロッキング取得の競合時に `CONFIG_LOCKED` を、その他の取得失敗やネイティブバインディング読込失敗時は `CONFIG_WRITE_FAILED` を返します（Rust 側の実装はこれらの型付きコードではなく文字列エラーを返します）。ロックは `kill` を含むプロセス終了時に OS がクローズして解放するため、サイドカーファイル自体は残したままとし、古い `.lock` ファイルの削除は行いません（空のサイドカーファイルが存在すること自体はロック状態を意味しません）。存在マーカー方式の旧ライターとは非互換で二重ロックによる移行も用意しないため、更新時は旧バージョンの Slive および CLI の書き込みプロセスをすべて停止してから一括で更新する必要があります。なお、Windows と macOS におけるネイティブ読込とロック動作は未検証です。
+
+## 38. Slive のインストーラーと設定・ノートの保存先（2026-12-02）
+
+- **決定内容**:
+  1. **配布ターゲットと識別子**: Tauri バンドルを有効化し、Linux（`deb`, `appimage`）と Windows（`nsis`）を配布ターゲットとした。アプリ識別子は `io.github.watabegg.slive` とし、Windows の WebView2 未導入環境向けには `downloadBootstrapper`（サイレント）を採用した。署名は未設定。
+  2. **設定ファイル解決と初回起動案内**: `--config`、カレントディレクトリの `.slidev-stage/local-config.json`、（デバッグビルド時のみ）ワークツリー内開発設定の順に探索し、最後に OS 標準設定ディレクトリ（Linux: `$XDG_CONFIG_HOME/io.github.watabegg.slive/local-config.json`、Windows: `%APPDATA%\io.github.watabegg.slive\local-config.json`）へフォールバックする。設定が見つからない場合はパニックさせず、案内ウィンドウ（`startup.html`）で試行パス・OS 標準パス・CLI コマンドを提示して終了する。
+  3. **リモートノートの保存先互換性**: 識別子変更後もリモートノートの保存先は `app.path().data_dir()/local.slidev.lab/remote-notes` に固定し、既存データとの互換性を維持する。
+  4. **リリース運用**: `.github/workflows/slive-installers.yml` により、`workflow_dispatch`（アーティファクト生成のみ）または `slive-v*` タグプッシュ（バージョン一致検証の上でドラフトリリース作成）を行う。
+- **理由**:
+  - インストーラーにサンプルデッキや Node.js/CLI を同梱しない前提のため、設定未配置時にサイレント失敗や空設定の自動生成を行わず、明示的な案内画面を出す方が安全であるため。
+  - 識別子変更に伴うリモートノート保存先の分断・消失を防ぐため。
+- **未検証事項**:
+  - GitHub Actions 上での実際のビルド実行、および Windows 実機でのコンパイル・NSIS インストール・WebView2・ロック機構・マルチモニター動作は未検証。
+  - Linux の `.deb` パッケージが生成する `Slive.desktop` と GTK アプリ ID（`io.github.watabegg.slive`）の差異による Wayland 環境でのアイコン・ウィンドウグループ化、および AppImage でのメディア再生（GStreamer `appsink` 警告あり）は未検証。
+
+## 39. Slive の初回 URL 接続（2026-12-03）
+
+インストーラー版 Slive で初回設定ファイルが存在しない場合でも、Node.js・CLI・リポジトリを不要としてアプリ単体で接続先を設定できるよう、以下の設計を採用した。
+
+- **初回起動分岐 (`apps/slive/src-tauri/src/main.rs`)**: OS 標準設定パスに設定がなく、`--config` の明示指定がなく、プロジェクト/開発用 fallback も選択されない場合に限り、`setup` ラベルのローカル `startup.html` を表示する。明示 `--config` の欠損や壊れた既存設定がある場合は従来のエラー案内を維持し、入力フォームは表示しない。既存のローカル起動フローは保持する。
+- **ホスト側での設定保存 (`apps/slive/src-tauri/src/setup.rs`)**: 新規 Tauri コマンド `setup_connect` は URL のみを引数に取り、保存先はホスト側の `paths::default_config_path` に固定する（Linux: `$XDG_CONFIG_HOME/io.github.watabegg.slive/local-config.json` または `~/.config/io.github.watabegg.slive/local-config.json`、Windows: `%APPDATA%\io.github.watabegg.slive\local-config.json`）。既存の `preferences::fetch_remote` を共用して検証し、成功後のみ親ディレクトリを作成、`ConfigWriteLock`（OS ロック）を取得した上で `NamedTempFile` + `sync_all` + `persist_noclobber` により既存設定を上書きせず保存し、`app.request_restart` で通常アプリへ再起動する。保存形式は `schemaVersion: 1`、`decks`、`notes: {}`、`approvedSourceRoot`（config 親ディレクトリ）、`viewerOrigin` を持ち、`siteRoot` / `authHeadersFile` なしの CLI `slive connect` と同形である。
+- **IPC・画面境界の分離**: `setup_connect` は `setup` アプリのハンドラーにのみ登録し、通常の presenter / audience アプリには登録しない。さらに window label が `setup` かつ URL が同梱 `startup.html` であることを検証し、`setup` の `on_navigation` で他ページへの遷移を拒否し、CSP（`frame-src 'none'`, `object-src 'none'`, `form-action 'none'`, `base-uri 'none'`）を設定した。remote capability は追加せず、既存 Tauri 2.12.1 の remote-origin ACL 拒否および信頼された作者（D1）前提の既存 origin / security / subframe 制限は変更していない。
+- **UI と日本語バリデーション (`startup.html`, `startup.ts`, `preferences.rs`, `src/settings.ts`)**: `startup.html` は HTML 標準の英語バリデーションを避けるため `form novalidate` とし、Rust 側で検証する。`startup.ts` は非同期 `invoke` で処理中の二重送信を防ぎ、失敗時は入力値を保持して操作を再有効化し日本語エラーを表示する。`preferences.rs` は既存のルート専用 `normalize_remote_origin` を維持したまま、HTTP は exact `localhost` / `127.0.0.1` / `[::1]` のみ許可、HTTPS 非 loopback 許可、credentials / whitespace / path / query / fragment 拒否、subpath 非対応、404 / redirect / incompatible version / supported decks なしの各エラーを日本語化した。`reqwest` redirect none、タイムアウト 10 秒、manifest 上限 1MiB、schema 1/2・protocol 1 検証は維持している。設定画面（`src/settings.ts`）の「接続先」→「Slidock のURL」→「接続して再起動」でも Rust 側の日本語エラーを表示するようにし、初回画面を再度開く専用メニューは追加しない。
+
+
+## 40. 初回設定の残留サイドカー復旧と Linux デスクトップ ID（2026-12-03）
+
+- **初回設定時の残留サイドカー復旧（F1）**:
+  - `setup::connect` で base `local-config.json` が存在せず、`.local-config.json.slive-settings.json` が残っている場合、base の `ConfigWriteLock` と `preferences` の companion `ConfigWriteLock` の両方を取得した上で、base 一時ファイルの `write` + `sync` 後に sidecar の `remote` のみを `null` へ更新し、その後に base を `persist_noclobber` する順序を採用した。
+  - 理由: base 公開より先に sidecar を整合させることで、途中失敗時に「base は存在するが古い `remote` が勝つ」不整合を残さず、base 欠損のまま再試行可能にするため。
+  - 例外・保護: I/O エラー時は上書きせず停止する。JSON や型が破損している場合は同一フォルダに `.slive-settings-recovery-<ランダム文字列>.json` として元バイト列を新規・`sync` 保存してから復旧し（バックアップ失敗時はエラー停止、既存バックアップは上書きしない）、読める設定項目のみ回収して読めない項目は既定値（`light` / `false`）とする。
+- **Linux デスクトップ ID とテンプレート（F2）**:
+  - Tauri CLI 2.13.0 の bundler は `settings.product_name() + ".desktop"` を出力名に用いるため、主設定の `productName=Slive` は変更せず、Linux 専用設定 `apps/slive/src-tauri/tauri.linux.conf.json` で `productName=io.github.watabegg.slive` と `bundle.linux.deb.desktopTemplate=Slive.desktop` を指定し、`apps/slive/src-tauri/Slive.desktop` で表示名 `Name=Slive` および `StartupWMClass=slive` を維持する構成とした。
+  - 理由: Tauri 依存の改変やパッケージ後加工を避け、標準機構のみで Linux の `.desktop` ファイル名をアプリケーション ID と一致させるため。テンプレート拡張子は oxfmt による HTML 誤認を防ぐため `.desktop` とした。

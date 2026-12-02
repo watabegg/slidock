@@ -98,7 +98,7 @@ HUB_ALLOW_LOCAL_MUTATIONS=true pnpm dev:server
 - **設定ファイル**: `hub.config.json`、`hub.remote.json`、`stage.config.json`、および `.slidev-stage` の保存先パス
 - **環境変数**: `HUB_*` プレフィックスの環境変数群
 - **API 契約**: HTTP/JSON 契約および `mountHub` などの既存 API 識別子
-- **アプリ識別子とデータ**: Tauri の識別子 `local.slidev.lab` およびノートの保存先パス
+- アプリ識別子は `io.github.watabegg.slive`（設定ファイルは Linux: `~/.config/io.github.watabegg.slive/local-config.json`、Windows: `%APPDATA%\io.github.watabegg.slive\local-config.json`）を使用しますが、リモートノートの保存先は互換性維持のため従来の `local.slidev.lab/remote-notes`（Linux: `~/.local/share/local.slidev.lab/remote-notes`、Windows: `%APPDATA%\local.slidev.lab\remote-notes`）のまま変更されません。
 
 今回の名称変更作業に、npm へのパッケージ公開やクラウド実環境へのデプロイは含まれません。
 
@@ -106,7 +106,7 @@ HUB_ALLOW_LOCAL_MUTATIONS=true pnpm dev:server
 
 本リポジトリは開発途上にあり、以下の項目は未完了または未検証です。
 
-- **アプリの配布**: Slive のネイティブインストーラーは未整備です。
+- **アプリの配布**: Slive 配布用ビルド・インストーラー（`.github/workflows/slive-installers.yml` 整備および Linux ローカルバンドル・ホーム起動確認済み；CI 実行と Windows 実機受け入れ検証が残件）
 - **未検証の環境**: Windows 環境、物理的な 2 画面環境、実際の Cloudflare Access と連携した動作は未検証です。
 - **クラウド配備**: 実際のクラウド環境への配備および受け入れ検証は未完了です。
 - **UI とアセット**: UI すべての刷新が完了したわけではなく、Web UI の改善は引き続き必要です。両アプリのアイコンと favicon は採用済みです。

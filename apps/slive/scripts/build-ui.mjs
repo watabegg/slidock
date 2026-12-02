@@ -31,6 +31,7 @@ export function buildNativeUi() {
     ['frame-controller.ts', 'frame-controller.js'],
     ['app.ts', 'app.js'],
     ['qa.ts', 'qa.js'],
+    ['startup.ts', 'startup.js'],
   ]) {
     buildSync({
       entryPoints: [resolve(stageRoot, 'src', entry)],
@@ -41,7 +42,7 @@ export function buildNativeUi() {
       target: 'es2022',
     });
   }
-  for (const name of ['index.html', 'style.css', 'slive.svg'])
+  for (const name of ['index.html', 'startup.html', 'style.css', 'slive.svg'])
     copyFileSync(resolve(stageRoot, 'src', name), resolve(stageRoot, 'dist', name));
   copyFileSync(
     fileURLToPath(import.meta.resolve('@slidock/protocol/bridge')),

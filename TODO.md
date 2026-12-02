@@ -2,7 +2,7 @@
 
 現在の構成と判断理由は [設計判断](docs/DECISIONS.md)、開発手順は [開発ガイド](docs/DEVELOPMENT.md) を参照。
 
-- [ ] ネイティブアプリの独立ビルド・インストーラ配布を整備
+- [ ] Slive 配布用ビルド・インストーラー（`.github/workflows/slive-installers.yml` 整備および Linux ローカルバンドル・ホーム起動確認済み；CI 実行と Windows 実機受け入れ検証が残件）
 - [ ] Windows（WebView2）および macOS（WKWebView）の GUI 検証（入力、リプレイ、subframe IPC、ネイティブロックバインディングの読み込み、Node と Rust 間のロックおよび強制終了からの復旧を含む）
 - [ ] 物理 2 画面環境でのウィンドウ移動・フルスクリーン動作、および Slive の拡大描画変更後における遅延リプレイの表示やちらつき・スライド切り替え時の一瞬のぼけ解消の実環境での目視確認
 - [ ] Wayland 実環境での OS キーボード・マウス入力の検証（QA トークンによる合成入力では代替できない）

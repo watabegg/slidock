@@ -137,7 +137,7 @@ export function mountSettings(options: {
         await invoke('settings_restart');
       } catch (error) {
         console.error('settings connection', error);
-        status.textContent = '接続先を変更できませんでした';
+        status.textContent = typeof error === 'string' ? error : '接続先を変更できませんでした';
       } finally {
         busy = false;
         apply.disabled = false;

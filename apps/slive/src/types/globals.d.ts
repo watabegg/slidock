@@ -129,6 +129,7 @@ declare global {
   }
 
   interface NativeCommandMap {
+    setup_connect: { args: { url: string }; result: void };
     settings_get: { args: undefined; result: NativePreferences };
     settings_theme: { args: { theme: NativeTheme }; result: void };
     settings_resync: { args: { enabled: boolean }; result: void };

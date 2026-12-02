@@ -17,7 +17,7 @@ const data =
 const applications = join(data, 'applications');
 const icons = join(data, 'icons/hicolor/512x512/apps');
 await Promise.all([mkdir(applications, { recursive: true }), mkdir(icons, { recursive: true })]);
-await copyFile(join(root, 'src-tauri/icons/icon.png'), join(icons, 'local.slidev.lab.png'));
+await copyFile(join(root, 'src-tauri/icons/icon.png'), join(icons, 'io.github.watabegg.slive.png'));
 const quote = (value) => {
   if (/[\r\n]/.test(value)) throw new Error('Launcher paths must not contain newlines.');
   return '"' + value.replace(/([\\`"$])/g, '\\$1').replaceAll('%', '%%') + '"';
@@ -28,14 +28,14 @@ const entry = [
   'Name=Slive',
   'Comment=Present Slidev slides',
   'Exec=' + quote(binary) + ' --config ' + quote(config),
-  'Icon=local.slidev.lab',
+  'Icon=io.github.watabegg.slive',
   'Terminal=false',
   'Categories=Office;Presentation;',
   'StartupWMClass=Slive',
   'StartupNotify=true',
   '',
 ].join('\n');
-const destination = join(applications, 'local.slidev.lab.desktop');
+const destination = join(applications, 'io.github.watabegg.slive.desktop');
 await writeFile(destination, entry);
 try {
   execFileSync('update-desktop-database', [applications], { stdio: 'ignore' });

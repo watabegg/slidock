@@ -3084,20 +3084,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
-name = "slive-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
-]
-
-[[package]]
 name = "slive"
 version = "0.1.0"
 dependencies = [
  "cairo-rs",
+ "dirs",
  "gtk",
  "libc",
  "reqwest",
@@ -3109,6 +3100,16 @@ dependencies = [
  "tauri-runtime",
  "tempfile",
  "webkit2gtk",
+]
+
+[[package]]
+name = "slive-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@
 
 | 日付 | 対象と記録 | 記録内のコミット情報 |
 | --- | --- | --- |
+| 2026-12-03 | [Slive 初回 URL 接続・静的サイト・Linux バンドル](slive-first-run.md) | `release/slive-installers`＋未コミット差分 |
 | 2026-11-24 | [描画 ACK の競合修正と CI 検証の監査](ci-stability.md)・[実行結果](ci-stability.json) | 基点 `4f9f476`＋共有ツリーの未コミット差分 |
 | 2026-11-24 | [CI の重複削減・並列化・変更パス判定](ci-optimization.json) | 基点 `4f9f476`＋未コミット差分 |
 | 2026-11-24 | [CI native の検証前提修正と実ウィンドウ回帰](ci-native.json) | 基点 `b317dfb`＋未コミット差分 |

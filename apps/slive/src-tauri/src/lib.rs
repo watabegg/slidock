@@ -6,6 +6,7 @@ pub mod server;
 pub mod catalog;
 
 pub mod preferences;
+pub mod setup;
 
 #[cfg(any(feature = "desktop", test))]
 pub mod local_notes;

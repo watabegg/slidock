@@ -3,6 +3,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const APP_IDENTIFIER: &str = "io.github.watabegg.slive";
+// Keep existing private notes in place when the bundle/GTK identifier changes.
+pub const NOTES_DATA_IDENTIFIER: &str = "local.slidev.lab";
+
+pub fn default_config_path() -> Result<PathBuf, String> {
+    dirs::config_dir()
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(APP_IDENTIFIER).join("local-config.json"))
+        .ok_or_else(|| {
+            "could not locate the OS configuration directory; pass --config <path>".into()
+        })
+}
+
 pub fn config_lock_path(config_path: &Path) -> Result<PathBuf, String> {
     if !config_path.is_absolute() {
         return Err("config path must be absolute before locking".into());
@@ -25,6 +38,7 @@ pub fn resolve_config_path(
     cwd: &Path,
     development_config: Option<&Path>,
     debug_assertions: bool,
+    user_config: Option<&Path>,
 ) -> Result<PathBuf, String> {
     if !cwd.is_absolute() {
         return Err("process working directory must be absolute".into());
@@ -69,10 +83,13 @@ pub fn resolve_config_path(
             return Ok(path.to_path_buf());
         }
     }
-    Err(
-        "no Stage config found; pass --config <path> or create .slidev-stage/local-config.json"
-            .into(),
-    )
+    if let Some(path) = user_config {
+        if !path.is_absolute() {
+            return Err("user config path must be absolute".into());
+        }
+        return Ok(path.to_path_buf());
+    }
+    Err("no Slive config found; pass --config <path>".into())
 }
 
 #[cfg(test)]
@@ -99,7 +116,8 @@ mod tests {
                 &args(&["--config", config.to_str().unwrap()]),
                 &cwd,
                 None,
-                true
+                true,
+                None
             )
             .unwrap(),
             config
@@ -112,8 +130,14 @@ mod tests {
         let cwd = temp.path().join("project");
         fs::create_dir_all(&cwd).unwrap();
         assert_eq!(
-            resolve_config_path(&args(&["--config", "config/local.json"]), &cwd, None, true)
-                .unwrap(),
+            resolve_config_path(
+                &args(&["--config", "config/local.json"]),
+                &cwd,
+                None,
+                true,
+                None
+            )
+            .unwrap(),
             cwd.join("config/local.json")
         );
     }
@@ -126,10 +150,11 @@ mod tests {
             temp.path(),
             None,
             true,
+            None,
         );
         assert!(repeated.unwrap_err().contains("only be provided once"));
 
-        let missing = resolve_config_path(&args(&["--config"]), temp.path(), None, true);
+        let missing = resolve_config_path(&args(&["--config"]), temp.path(), None, true, None);
         assert!(missing.unwrap_err().contains("requires a path"));
     }
 
@@ -144,17 +169,49 @@ mod tests {
         fs::write(&project, "{}").unwrap();
         fs::write(&development, "{}").unwrap();
         assert_eq!(
-            resolve_config_path(&[], &cwd, Some(&development), true).unwrap(),
+            resolve_config_path(&[], &cwd, Some(&development), true, None).unwrap(),
             project
         );
 
         fs::remove_file(&project).unwrap();
         assert_eq!(
-            resolve_config_path(&[], &cwd, Some(&development), true).unwrap(),
+            resolve_config_path(&[], &cwd, Some(&development), true, None).unwrap(),
             development
         );
-        let release = resolve_config_path(&[], &cwd, Some(&development), false);
-        assert!(release.unwrap_err().contains("no Stage config found"));
+        let release = resolve_config_path(&[], &cwd, Some(&development), false, None);
+        assert!(release.unwrap_err().contains("no Slive config found"));
+    }
+
+    #[test]
+    fn menu_launch_uses_user_config_even_before_it_exists() {
+        let temp = tempdir().unwrap();
+        let user = temp.path().join("user/local-config.json");
+        assert_eq!(
+            resolve_config_path(&[], temp.path(), None, false, Some(&user)).unwrap(),
+            user
+        );
+        assert!(!user.exists());
+        assert_eq!(
+            resolve_config_path(
+                &args(&["--config", "other.json"]),
+                temp.path(),
+                None,
+                false,
+                Some(&user)
+            )
+            .unwrap(),
+            temp.path().join("other.json")
+        );
+        assert!(
+            resolve_config_path(
+                &[],
+                temp.path(),
+                None,
+                false,
+                Some(Path::new("relative.json"))
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -163,6 +220,6 @@ mod tests {
         let cwd = temp.path().join("empty");
         fs::create_dir_all(&cwd).unwrap();
         let missing_development = Path::new("/no/such/stage-config.json");
-        assert!(resolve_config_path(&[], &cwd, Some(missing_development), true).is_err());
+        assert!(resolve_config_path(&[], &cwd, Some(missing_development), true, None).is_err());
     }
 }

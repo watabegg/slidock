@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod commands;
 mod frame_status;
 mod slideshow;
@@ -15,8 +17,72 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const DECK_BRIDGE: &str = include_str!("../../dist/deck-bridge.js");
 
+#[tauri::command]
+async fn setup_connect(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<(), String> {
+    let page = window.url().map_err(|_| "接続画面を開き直してください")?;
+    if !slive::setup::is_setup_page(window.label(), &page) {
+        return Err("接続画面から操作してください".into());
+    }
+    let path = paths::default_config_path().map_err(|_| "設定の保存先を取得できませんでした")?;
+    tauri::async_runtime::spawn_blocking(move || slive::setup::connect(&url, &path))
+        .await
+        .map_err(|_| "接続を完了できませんでした")??;
+    app.request_restart();
+    Ok(())
+}
+
+fn show_setup() {
+    // This handler exists only in the first-run app. Remote viewer frames never
+    // share it; startup.html also forbids frames and navigation away from itself.
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![setup_connect])
+        .setup(|app| {
+            WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("startup.html".into()))
+                .title("Slive")
+                .inner_size(720., 480.)
+                .on_navigation(|url| slive::setup::is_setup_page("setup", url))
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("could not show Slive setup");
+}
+
 fn main() {
-    let cwd = std::env::current_dir().expect("cannot read process working directory");
+    if let Err(message) = run() {
+        eprintln!("{message}");
+        show_startup_error(message);
+        std::process::exit(1);
+    }
+}
+
+fn show_startup_error(message: String) {
+    tauri::Builder::default()
+        .on_page_load(move |webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                let message = serde_json::to_string(&message).expect("serialize startup message");
+                let _ = webview.eval(&format!(
+                    "document.getElementById('connect-form').hidden = true; document.getElementById('message').textContent = {message}"
+                ));
+            }
+        })
+        .setup(|app| {
+            WebviewWindowBuilder::new(app, "startup", WebviewUrl::App("startup.html".into()))
+                .title("Slive")
+                .inner_size(720., 480.)
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("could not show Slive startup instructions");
+}
+
+fn run() -> Result<(), String> {
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(debug_assertions)]
     let development_config = Some(
@@ -27,18 +93,31 @@ fn main() {
     );
     #[cfg(not(debug_assertions))]
     let development_config: Option<PathBuf> = None;
+    let user_config = paths::default_config_path().ok();
     let config_path = paths::resolve_config_path(
         &args,
         &cwd,
         development_config.as_deref(),
         cfg!(debug_assertions),
-    )
-    .expect("could not resolve Stage config path");
+        user_config.as_deref(),
+    )?;
     let base_config_path = config_path;
-    let preferences = slive::preferences::load(&base_config_path).expect("invalid Slive settings");
-    let config_path = slive::preferences::active_config(&base_config_path, &preferences)
-        .expect("invalid Slive connection");
-    let loaded = config::load(&config_path).expect("invalid Stage config");
+    if !args.iter().any(|arg| arg == "--config")
+        && user_config.as_deref() == Some(base_config_path.as_path())
+        && matches!(std::fs::symlink_metadata(&base_config_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        show_setup();
+        return Ok(());
+    }
+    let preferences = slive::preferences::load(&base_config_path)?;
+    let config_path = slive::preferences::active_config(&base_config_path, &preferences)?;
+    let loaded = config::load(&config_path).map_err(|error| {
+        format!(
+            "設定を読み込めませんでした。\n{}\n{error}\n\nSlidock CLI の slive prepare または slive connect でランタイム設定を作成してください。\nメニューから起動するには、次の場所を --output-config に指定します。\n{}\n\n既存の設定は slive --config <設定ファイルのパス> でも開けます。\n資料・設定・Node.js はインストーラーに含まれません。",
+            config_path.display(),
+            user_config.as_deref().map(|path| path.display().to_string()).unwrap_or_else(|| "OS の設定ディレクトリを取得できませんでした。--config を指定してください。".into())
+        )
+    })?;
     let file_config = loaded.config;
     let controller = Controller::new(file_config.decks.clone()).expect("invalid deck bounds");
     let (site, remote_origin) = match loaded.playback {
@@ -179,7 +258,12 @@ fn main() {
                 } else {
                     None
                 }
-                .unwrap_or(app.path().app_data_dir()?.join("remote-notes"));
+                .unwrap_or(
+                    app.path()
+                        .data_dir()?
+                        .join(paths::NOTES_DATA_IDENTIFIER)
+                        .join("remote-notes"),
+                );
                 runtime
                     .configure_remote_notes(directory)
                     .map_err(std::io::Error::other)?;
@@ -286,4 +370,5 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("Tauri runtime failed");
+    Ok(())
 }

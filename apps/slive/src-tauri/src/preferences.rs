@@ -65,6 +65,43 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
         .map_err(|_| "設定を保存できませんでした")?;
     Ok(())
 }
+/// Caller must hold the base and preferences companion locks, with the base still absent.
+pub(crate) fn reset_remote_for_setup(base: &Path) -> Result<(), String> {
+    let path = path(base);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("設定を読み込めませんでした".into()),
+    };
+    let mut value = serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    if serde_json::from_slice::<Preferences>(&bytes).is_err() {
+        // Preserve the exact damaged file before repairing it; never overwrite an older backup.
+        let mut backup = tempfile::Builder::new()
+            .prefix(".slive-settings-recovery-")
+            .suffix(".json")
+            .tempfile_in(path.parent().ok_or("設定の保存先がありません")?)
+            .map_err(|_| "元の設定を退避できませんでした")?;
+        backup
+            .write_all(&bytes)
+            .and_then(|()| backup.as_file().sync_all())
+            .map_err(|_| "元の設定を退避できませんでした")?;
+        backup
+            .keep()
+            .map_err(|_| "元の設定を退避できませんでした")?;
+        // A broken remote object must not discard otherwise readable appearance/resync choices.
+        if serde_json::from_value::<Theme>(value["theme"].clone()).is_err() {
+            value["theme"] = serde_json::json!("light");
+        }
+        if !value["resyncOnResume"].is_boolean() {
+            value["resyncOnResume"] = serde_json::json!(false);
+        }
+    }
+    value["remote"] = serde_json::Value::Null;
+    write_json(&path, &value)
+}
 pub fn view(base: &Path, preferences: &Preferences) -> Result<View, String> {
     let original = config::load(base)?;
     let remote = preferences.remote.as_ref().or_else(|| {
@@ -95,8 +132,7 @@ pub fn active_config(base: &Path, preferences: &Preferences) -> Result<PathBuf, 
     }
 }
 pub fn fetch_remote(origin: &str, base: &Path) -> Result<LocalConfig, String> {
-    let origin = config::normalize_remote_origin(origin)
-        .map_err(|_| "Slidock の URL を入力してください（HTTPS または localhost）")?;
+    let origin = config::normalize_remote_origin(origin).map_err(|_| remote_url_error(origin))?;
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
@@ -106,6 +142,12 @@ pub fn fetch_remote(origin: &str, base: &Path) -> Result<LocalConfig, String> {
         .get(format!("{origin}/native-player.json"))
         .send()
         .map_err(|_| "接続できませんでした。URL とサーバーの起動状態を確認してください")?;
+    if response.status().is_redirection() {
+        return Err("転送先には接続しません。転送されない URL を入力してください".into());
+    }
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("この URL に Slidock のスライド情報が見つかりません".into());
+    }
     if !response.status().is_success() {
         return Err("Slidock に接続できませんでした。URL とアクセス権を確認してください".into());
     }
@@ -131,12 +173,28 @@ pub fn fetch_remote(origin: &str, base: &Path) -> Result<LocalConfig, String> {
         auth_headers_file: None,
     })
 }
+fn remote_url_error(origin: &str) -> &'static str {
+    if let Ok(url) = reqwest::Url::parse(origin) {
+        if url.scheme() == "http"
+            && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        {
+            return "HTTPS の URL を入力してください。HTTP は localhost・127.0.0.1・[::1] でのみ使えます";
+        }
+        if url.path() != "/" {
+            return "サブパスの URL は未対応です。Slidock をルートに公開した URL を入力してください";
+        }
+    }
+    "Slidock のルート URL を入力してください。ユーザー名・パスワード・空白・クエリ・# は使えません"
+}
 fn validate_manifest(bytes: &[u8]) -> Result<Vec<Deck>, String> {
     let invalid = || "この URL には Slive で開けるスライド情報がありません".to_string();
     let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let version = value["schemaVersion"].as_u64().ok_or_else(invalid)?;
     if !matches!(version, 1 | 2) || value["protocolVersion"].as_u64() != Some(1) {
-        return Err(invalid());
+        return Err(
+            "このサイトの形式には対応していません。Slive とサイトのバージョンを確認してください"
+                .into(),
+        );
     }
     let mut raw = value["decks"].clone();
     if version == 1 {
@@ -168,6 +226,9 @@ fn validate_manifest(bytes: &[u8]) -> Result<Vec<Deck>, String> {
         if !seen.insert(id.to_string()) || !item["reason"].is_string() {
             return Err(invalid());
         }
+    }
+    if decks.is_empty() {
+        return Err("このサイトには Slive で開けるスライドがありません".into());
     }
     Controller::new(decks.clone()).map_err(|_| invalid())?;
     Ok(decks)
@@ -234,5 +295,69 @@ mod tests {
         assert!(loaded.resync_on_resume);
         assert_eq!(fs::read_to_string(&base).unwrap(), "original");
         assert_eq!(active_config(&base, &prefs).unwrap(), base);
+    }
+
+    #[test]
+    fn remote_connection_errors_and_security_rules() {
+        for (url, message) in [
+            ("http://example.com", "HTTPS"),
+            ("https://example.com/slides/", "サブパス"),
+            ("https://user:password@example.com", "ユーザー名"),
+        ] {
+            assert!(
+                fetch_remote(url, Path::new("unused"))
+                    .unwrap_err()
+                    .contains(message)
+            );
+        }
+        for (status, body, expected) in [
+            ("200 OK", serde_json::to_string(&manifest()).unwrap(), None),
+            ("404 Not Found", "missing".into(), Some("見つかりません")),
+            ("302 Found", "".into(), Some("転送")),
+            (
+                "200 OK",
+                "<html>site</html>".into(),
+                Some("スライド情報がありません"),
+            ),
+            (
+                "200 OK",
+                r#"{"schemaVersion":99,"protocolVersion":1}"#.into(),
+                Some("バージョン"),
+            ),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let count = socket.read(&mut request).unwrap();
+                assert!(
+                    String::from_utf8_lossy(&request[..count])
+                        .starts_with("GET /native-player.json HTTP/1.1")
+                );
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\nLocation: https://example.com\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("local-config.json");
+            let result = fetch_remote(&origin, &path);
+            if let Some(expected) = expected {
+                assert!(result.unwrap_err().contains(expected));
+            } else {
+                assert_eq!(
+                    result.unwrap().viewer_origin.as_deref(),
+                    Some(origin.as_str())
+                );
+            }
+            assert!(!path.exists());
+            server.join().unwrap();
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        assert!(
+            fetch_remote(&origin, Path::new("unused"))
+                .unwrap_err()
+                .contains("接続できませんでした")
+        );
     }
 }
