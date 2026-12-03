@@ -48,8 +48,8 @@ export function mountSettings(options: {
     const web = connection() === 'web';
     url.disabled = !web;
     url.required = web;
-    for (const id of ['connection-url-label', 'connection-url', 'connection-hint'])
-      document.getElementById(id)!.hidden = !web;
+    document.getElementById('connection-url-label')!.hidden = !web;
+    url.hidden = !web;
   };
   const populate = (settings: NativePreferences): void => {
     options.applyTheme(settings.theme);
@@ -122,7 +122,7 @@ export function mountSettings(options: {
   form.onsubmit = (event) => {
     event.preventDefault();
     if (busy) return;
-    const requested = { connection: connection(), url: url.value.trim() };
+    const requested = { connection: connection(), url: url.value };
     options.leave(async () => {
       busy = true;
       apply.disabled = true;
@@ -136,7 +136,6 @@ export function mountSettings(options: {
         status.textContent = '再起動しています…';
         await invoke('settings_restart');
       } catch (error) {
-        console.error('settings connection', error);
         status.textContent = typeof error === 'string' ? error : '接続先を変更できませんでした';
       } finally {
         busy = false;

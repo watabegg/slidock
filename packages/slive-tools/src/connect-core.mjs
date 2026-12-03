@@ -1,5 +1,5 @@
-import { validatePlayerDocument } from '@slidock/protocol/contracts';
-const MANIFEST_PATH = '/native-player.json';
+import { parseRemoteSiteUrl, validatePlayerDocument } from '@slidock/protocol/contracts';
+const MANIFEST_PATH = 'native-player.json';
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -94,11 +94,16 @@ function makeRequestHeaders(authHeaders) {
   return headers;
 }
 
+/**
+ * @param {string} origin
+ * @param {{ fetchImpl?: typeof fetch; requestHeaders?: Record<string, string> }} [options]
+ */
 export async function fetchPlayerDocument(
   origin,
   { fetchImpl = globalThis.fetch, requestHeaders } = {},
 ) {
-  const endpoint = `${normalizeOrigin(origin)}${MANIFEST_PATH}`;
+  const site = parseRemoteSiteUrl(origin);
+  const endpoint = `${site.siteUrl}${MANIFEST_PATH}`;
   const hasAuthHeaders = Object.keys(requestHeaders ?? {}).length > 0;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -150,7 +155,7 @@ export async function fetchPlayerDocument(
     } catch {
       throw new Error(`${endpoint} did not return valid JSON`);
     }
-    return validatePlayerDocument(document);
+    return validatePlayerDocument(document, { expectedBasePath: site.basePath });
   } finally {
     clearTimeout(timeout);
   }

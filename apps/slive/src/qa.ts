@@ -129,7 +129,7 @@ type NativeQaElementMap = {
       try {
         await poc.invoke('settings_connect', {
           connection: 'web',
-          url: 'https://example.com/not-a-root',
+          url: 'https://example.com/slides/?invalid=1',
         });
       } catch {
         rejected = true;
@@ -138,11 +138,12 @@ type NativeQaElementMap = {
         'invalid connection retains current settings',
         rejected && (await poc.invoke('settings_get')).connection === beforeSettings.connection,
       );
-      await poc.invoke('settings_connect', { connection: 'web', url: snapshot.viewerOrigin });
+      const siteUrl = snapshot.viewerOrigin + snapshot.viewerBasePath;
+      await poc.invoke('settings_connect', { connection: 'web', url: siteUrl });
       const connected = await poc.invoke('settings_get');
       check(
         'Slidock connection is validated and saved',
-        connected.connection === 'web' && connected.url === snapshot.viewerOrigin,
+        connected.connection === 'web' && connected.url === siteUrl,
       );
       await poc.invoke('settings_connect', { connection: 'local', url: '' });
       check(

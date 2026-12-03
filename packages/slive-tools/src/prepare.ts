@@ -3,11 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DeckInspection, SlidevParseSync } from '@slidock/slidev-adapter/inspect-deck';
-import type { NativeDeck } from '@slidock/protocol/contracts';
+import { validatePlayerDocument, type NativeDeck } from '@slidock/protocol/contracts';
 import type { LocalStageConfig, StageDeckNotes } from './config.js';
 import { StageToolsError, withConfigLock, writeConfigAtomically } from './config.js';
 import {
   assertDeckEntryExists,
+  assertStaticPagesExist,
   canonicalEntryForId,
   checkTreeForPrivateSentinels,
   inspectDeckSource,
@@ -120,13 +121,44 @@ export async function prepareStage(options: PrepareStageOptions): Promise<Prepar
 
       const manifestSnapshot = (await readManifestSnapshot(siteInput, receiptPath)) as {
         bytes: Buffer | null;
-        manifest: { schemaVersion: 1; decks: ManifestDeck[] } | null;
+        manifest: {
+          schemaVersion: 1;
+          basePath?: string;
+          staticRoutes?: { kind: 'directory-index'; version: 1 };
+          decks: ManifestDeck[];
+        } | null;
       };
       const { manifest } = manifestSnapshot;
       const manifestMode = manifest !== null;
       const declaredDecks = manifestMode
         ? manifest.decks
         : validateFallbackDecks(options.fallbackDecks);
+      const staticManifest = manifest?.staticRoutes ? manifest : null;
+      const nativeBytes = staticManifest
+        ? await fs.readFile(path.join(sourceSite, 'native-player.json'))
+        : null;
+      const player = nativeBytes
+        ? validatePlayerDocument(JSON.parse(nativeBytes.toString('utf8')), {
+            expectedBasePath: staticManifest?.basePath,
+          })
+        : null;
+      if (staticManifest && player) {
+        if (player.schemaVersion !== 3)
+          throw new Error('static playback requires a v3 player manifest');
+        const publicDecks = new Map(staticManifest.decks.map((deck) => [deck.id, deck]));
+        for (const deck of player.decks) {
+          const published = publicDecks.get(deck.id);
+          if (
+            !published ||
+            deck.entry !== published.entry ||
+            deck.revision !== published.revision ||
+            deck.clickTotals.length !== published.pages
+          )
+            throw new Error(`static player metadata does not match public deck ${deck.id}`);
+        }
+        for (const deck of staticManifest.decks) await assertStaticPagesExist(sourceSite, deck);
+      }
+      const supportedIds = player && new Set(player.decks.map(({ id }) => id));
       const resolved = (await resolveManifestSources(
         declaredDecks,
         legacySourceRoot,
@@ -147,9 +179,10 @@ export async function prepareStage(options: PrepareStageOptions): Promise<Prepar
 
       const parser = (await loadSlidevParser(dependencyRoot)) as { parseSync: SlidevParseSync };
       const decks: NativeDeck[] = [];
-      const notes: Record<string, StageDeckNotes> = {};
+      const notes = new Map<string, StageDeckNotes>();
       for (const sourceDeck of sources) {
-        await assertDeckEntryExists(sourceSite, sourceDeck.id);
+        if (supportedIds && !supportedIds.has(sourceDeck.id)) continue;
+        if (!player) await assertDeckEntryExists(sourceSite, sourceDeck.id);
         const bytes = await fs.readFile(sourceDeck.source);
         const text = bytes.toString('utf8');
         const inspection = inspectDeckSource({
@@ -161,15 +194,17 @@ export async function prepareStage(options: PrepareStageOptions): Promise<Prepar
           legacyFallback: !manifestMode,
         }) as DeckInspection;
         const revision = createHash('sha256').update(bytes).digest('hex');
-        decks.push({
-          id: sourceDeck.id,
-          revision: manifestMode ? (sourceDeck as ManifestDeck).revision : revision,
-          entry: manifestMode
-            ? (sourceDeck as ManifestDeck).entry
-            : canonicalEntryForId(sourceDeck.id),
-          clickTotals: inspection.clickTotals,
-        });
-        notes[sourceDeck.id] = { source: sourceDeck.source, revision, slots: inspection.slots };
+        if (!player) {
+          decks.push({
+            id: sourceDeck.id,
+            revision: manifestMode ? (sourceDeck as ManifestDeck).revision : revision,
+            entry: manifestMode
+              ? (sourceDeck as ManifestDeck).entry
+              : canonicalEntryForId(sourceDeck.id),
+            clickTotals: inspection.clickTotals,
+          });
+        }
+        notes.set(sourceDeck.id, { source: sourceDeck.source, revision, slots: inspection.slots });
       }
       await checkTreeForPrivateSentinels(sourceSite);
 
@@ -179,9 +214,15 @@ export async function prepareStage(options: PrepareStageOptions): Promise<Prepar
       const stagingSite = path.join(stagingRoot, 'site');
       const publishedSite = path.join(publishedRoot, 'site');
       const config: LocalStageConfig = {
-        schemaVersion: 1,
-        decks,
-        notes,
+        ...(player
+          ? {
+              schemaVersion: 2 as const,
+              viewerBasePath: player.basePath,
+              playerSchemaVersion: player.schemaVersion,
+              decks: player.decks,
+            }
+          : { schemaVersion: 1 as const, decks }),
+        notes: Object.fromEntries(notes),
         approvedSourceRoot: approvedRoot,
         siteRoot: publishedSite,
       };
@@ -191,7 +232,17 @@ export async function prepareStage(options: PrepareStageOptions): Promise<Prepar
       await fs.mkdir(stagingRoot);
       await fs.cp(sourceSite, stagingSite, { recursive: true, errorOnExist: true, force: false });
       await checkTreeForPrivateSentinels(stagingSite);
-      for (const sourceDeck of sources) await assertDeckEntryExists(stagingSite, sourceDeck.id);
+      if (staticManifest) {
+        for (const deck of staticManifest.decks) await assertStaticPagesExist(stagingSite, deck);
+        const nativePath = 'native-player.json';
+        if (
+          !sameBytes(await readOptionalFile(path.join(sourceSite, nativePath)), nativeBytes) ||
+          !sameBytes(await readOptionalFile(path.join(stagingSite, nativePath)), nativeBytes)
+        )
+          throw new Error('native player manifest changed while the site was being prepared');
+      } else {
+        for (const sourceDeck of sources) await assertDeckEntryExists(stagingSite, sourceDeck.id);
+      }
       const sourceManifestAfterCopy = await readOptionalFile(
         path.join(sourceSite, 'manifest.json'),
       );
@@ -203,7 +254,7 @@ export async function prepareStage(options: PrepareStageOptions): Promise<Prepar
         throw new Error('public manifest changed while the site was being prepared');
       await fs.writeFile(
         path.join(stagingRoot, 'site-provenance.json'),
-        `${JSON.stringify({ sourceSite, preparedAt: new Date().toISOString(), decks }, null, 2)}\n`,
+        `${JSON.stringify({ sourceSite, preparedAt: new Date().toISOString(), decks: config.decks }, null, 2)}\n`,
       );
       await options.onProgress?.({ phase: 'promote' });
       await fs.rename(stagingRoot, publishedRoot);

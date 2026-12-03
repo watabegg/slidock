@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { encodeDeckPath, validatePlayerDocument } from '@slidock/protocol/contracts';
 import { createServer } from '@slidock/slidock/serve';
 
 const qaEnabled = process.env.NATIVE_POC_QA !== undefined;
@@ -43,9 +44,9 @@ const listen = async (server) => {
 const controllerSource = await readFile(resolve(stageRoot, 'dist/frame-controller.js'), 'utf8');
 const hostHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Remote player protocol PoC</title><style>body{margin:0;background:#161920;color:#fff;font:16px sans-serif}#status{padding:10px}#viewer{position:relative;width:1100px;height:650px}iframe{position:absolute;border:0;width:100%;height:100%}.native-standby{opacity:0;pointer-events:none}</style><script src="/frame-controller.js"></script></head><body><div id="status">loading</div><div id="viewer"><iframe id="deck" title="remote slides"></iframe></div><script>
 window.poc={reports:[],inputs:[],errors:[],diagnostics:[],rejected:0};
-window.start=(origin,state)=>{
+window.start=(origin,state,metadata)=>{
   const p=window.poc;
-  p.controller=new NativeFrameController(document.getElementById('deck'),{origin,
+  p.controller=new NativeFrameController(document.getElementById('deck'),{origin,basePath:metadata.basePath,decks:metadata.decks,
     onRendered:(report,messageOrigin)=>{p.reports.push({...report,messageOrigin});document.getElementById('status').textContent='rendered '+report.deckId+' '+report.page+':'+report.clickIndex},
     onInput:input=>p.inputs.push(input),onError:error=>{p.errors.push(error);document.getElementById('status').textContent=error},
     onDiagnostic:diagnostic=>p.diagnostics.push(diagnostic)});
@@ -55,6 +56,7 @@ window.start=(origin,state)=>{
 </script></body></html>`;
 
 async function verify(remoteOrigin, protocol, metadata) {
+  const deckUrl = (id) => `${remoteOrigin}${metadata.basePath}${encodeDeckPath(id)}/`;
   const run = (result.runs[protocol] = {
     remoteOrigin,
     checks: [],
@@ -132,10 +134,14 @@ async function verify(remoteOrigin, protocol, metadata) {
       clickIndex: 0,
       sessionRevision: revision++,
     };
-    await page.evaluate(({ remoteOrigin, state }) => window.start(remoteOrigin, state), {
-      remoteOrigin,
-      state,
-    });
+    await page.evaluate(
+      ({ remoteOrigin, state, metadata }) => window.start(remoteOrigin, state, metadata),
+      {
+        remoteOrigin,
+        state,
+        metadata,
+      },
+    );
     await waitForRendered(state, 0);
     const initial = await page.evaluate(() => ({
       report: window.poc.reports.at(-1),
@@ -162,9 +168,7 @@ async function verify(remoteOrigin, protocol, metadata) {
     for (let pageNumber = 1; pageNumber <= deck.clickTotals.length; pageNumber++) {
       for (let clicks = 0; clicks <= deck.clickTotals[pageNumber - 1]; clicks++) {
         const report = await setState(deck, pageNumber, clicks);
-        const frame = page
-          .frames()
-          .find((frame) => frame.url().startsWith(`${remoteOrigin}/${deck.id}/`));
+        const frame = page.frames().find((frame) => frame.url().startsWith(deckUrl(deck.id)));
         // A nativeRendered acknowledgement may precede the CSS click animation.
         // Confirm final visual state in the actual remote DOM rather than its snapshot.
         await frame.waitForFunction(
@@ -229,9 +233,7 @@ async function verify(remoteOrigin, protocol, metadata) {
         `at most two frames ${current.id}`,
         (await page.locator('#viewer iframe').count()) <= 2,
       );
-      const keyFrame = page
-        .frames()
-        .find((frame) => frame.url().startsWith(`${remoteOrigin}/${current.id}/`));
+      const keyFrame = page.frames().find((frame) => frame.url().startsWith(deckUrl(current.id)));
       const keyRouteBefore = await keyFrame.evaluate(() => location.href);
       const before = await page.evaluate(() => ({
         count: window.poc.inputs.length,
@@ -377,10 +379,7 @@ async function verify(remoteOrigin, protocol, metadata) {
     check('controller ignores malformed reports and unknown navigation', malformed);
     const activeFrame = page
       .frames()
-      .find(
-        (frame) =>
-          new URL(frame.url()).origin === remoteOrigin && frame.url().includes(`/${state.deckId}/`),
-      );
+      .find((frame) => frame.url().startsWith(deckUrl(state.deckId)));
     const routeBefore = await activeFrame.evaluate(() => location.href);
     await activeFrame.evaluate(() => {
       const router = window.__slidevLabNative.router;
@@ -472,7 +471,7 @@ async function verify(remoteOrigin, protocol, metadata) {
     );
     await activeFrame.evaluate(() => window.stopGuardRoutes());
     const errorBefore = await page.evaluate(() => window.poc.errors.length);
-    const mismatch = await page.evaluate(() => {
+    const mismatch = await page.evaluate((url) => {
       const s = window.poc.controller.active;
       return {
         nativeBridgeReady: {
@@ -480,9 +479,10 @@ async function verify(remoteOrigin, protocol, metadata) {
           deckId: s.deckId,
           mount: s.mount,
           documentToken: `${s.token}-new-document`,
+          url,
         },
       };
-    });
+    }, routeBefore);
     await activeFrame.evaluate(
       (mismatch) =>
         parent.postMessage(mismatch, new URL(location.href).searchParams.get('nativeParentOrigin')),
@@ -500,7 +500,7 @@ async function verify(remoteOrigin, protocol, metadata) {
     );
     await page.screenshot({ path: resolve(output, `${protocol}-protocol-error.png`) });
     const ordinary = await context.newPage();
-    await ordinary.goto(`${remoteOrigin}/${deck.id}/1`);
+    await ordinary.goto(`${remoteOrigin}${deck.entry}`);
     await ordinary.waitForFunction(() =>
       [...document.querySelectorAll('#slide-content .slidev-page')].some(
         (slide) =>
@@ -526,10 +526,11 @@ async function verify(remoteOrigin, protocol, metadata) {
       );
     } else {
       await ordinary.keyboard.press('ArrowRight');
-      await ordinary.waitForURL((url) => url.pathname.endsWith('/2'));
+      const secondPage = new URL(`${deckUrl(deck.id)}2${metadata.schemaVersion === 3 ? '/' : ''}`);
+      await ordinary.waitForURL((url) => url.pathname === secondPage.pathname);
       check(
         'ordinary ArrowRight navigation works',
-        new URL(ordinary.url()).pathname.endsWith('/2'),
+        new URL(ordinary.url()).pathname === secondPage.pathname,
       );
       await ordinary.keyboard.press('ArrowRight');
       await ordinary.waitForURL((url) => url.searchParams.get('clicks') === '1');
@@ -570,7 +571,12 @@ try {
   await mkdir(output, { recursive: true });
   const plainServer = createServer(site);
   const plainOrigin = `http://127.0.0.1:${await listen(plainServer)}`;
-  const metadata = await (await fetch(`${plainOrigin}/native-player.json`)).json();
+  const manifest = JSON.parse(await readFile(resolve(site, 'manifest.json'), 'utf8'));
+  const basePath = manifest.basePath ?? '/';
+  const metadata = validatePlayerDocument(
+    await (await fetch(`${plainOrigin}${basePath}native-player.json`)).json(),
+    { expectedBasePath: basePath },
+  );
   assert.equal(metadata.protocolVersion, 1);
   assert.ok(metadata.decks.length > 0);
   result.metadata = metadata;

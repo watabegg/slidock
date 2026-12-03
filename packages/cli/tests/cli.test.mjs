@@ -316,24 +316,28 @@ test(
   },
 );
 
-test('slive connect forwards private auth and reports no header or manifest detail', async () => {
+test('slive connect accepts a base path with --origin and keeps auth and manifest details private', async () => {
   await withTempDir(async (cwd) => {
     const secret = 'Bearer CLI_AUTH_CANARY';
     const manifestDetail = 'PRIVATE_MANIFEST_REASON_CANARY';
     let receivedAuthorization;
+    let requestedPath;
     const server = http.createServer((request, response) => {
       receivedAuthorization = request.headers.authorization;
+      requestedPath = request.url;
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(
         JSON.stringify({
-          schemaVersion: 1,
+          schemaVersion: 3,
           protocolVersion: 1,
+          basePath: '/slides/',
           decks: [
             {
               id: 'course/topic',
               revision: 'revision-1',
-              entry: '/course/topic/1',
+              entry: '/slides/course/topic/1/',
               clickTotals: [0, 1],
+              routing: { kind: 'directory-index' },
             },
           ],
           unsupportedDecks: [{ id: 'course/ignored', reason: manifestDetail }],
@@ -356,7 +360,8 @@ test('slive connect forwards private auth and reports no header or manifest deta
         stageBin,
         [
           'connect',
-          origin,
+          '--origin',
+          `${origin}/slides`,
           '--output-config',
           outputConfig,
           '--headers-file',
@@ -370,7 +375,25 @@ test('slive connect forwards private auth and reports no header or manifest deta
       assert.equal(envelope.ok, true);
       assert.deepEqual(envelope.data.unsupportedDeckIds, ['course/ignored']);
       assert.equal(receivedAuthorization, secret);
+      assert.equal(requestedPath, '/slides/native-player.json');
       const outputConfigJson = await readFile(outputConfig, 'utf8');
+      const config = JSON.parse(outputConfigJson);
+      assert.equal(config.viewerOrigin, origin);
+      assert.equal(config.viewerBasePath, '/slides/');
+      const doctor = run(stageBin, ['doctor', '--output-config', outputConfig, '--json'], cwd);
+      assert.equal(doctor.status, 0, doctor.stdout);
+      assert.equal(requestedPath, '/slides/native-player.json');
+      for (const broken of [
+        { ...config, schemaVersion: 1 },
+        { ...config, viewerBasePath: '/slides' },
+        { ...config, viewerBasePath: '/other/' },
+        { ...config, playerSchemaVersion: 2 },
+        { ...config, viewerOrigin: `${origin}/slides/` },
+      ]) {
+        await writeFile(outputConfig, JSON.stringify(broken));
+        const result = run(stageBin, ['doctor', '--output-config', outputConfig, '--json'], cwd);
+        assert.equal(result.status, 1, result.stdout);
+      }
       assert.equal(outputConfigJson.includes(secret), false);
       assert.equal(outputConfigJson.includes(manifestDetail), false);
       assert.equal(`${result.stdout}${result.stderr}`.includes(secret), false);

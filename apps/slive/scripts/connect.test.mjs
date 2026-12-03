@@ -91,8 +91,10 @@ test('connect fetches the public manifest from HTTP loopback and writes only pub
       const artifactsRoot = path.join(directory, 'artifacts');
       const result = await connect(`${origin}/`, { configPath, artifactsRoot });
       assert.deepEqual(result.config, {
-        schemaVersion: 1,
-        decks: [validDeck],
+        schemaVersion: 2,
+        playerSchemaVersion: 1,
+        viewerBasePath: '/',
+        decks: [{ ...validDeck, routing: { kind: 'legacy-history' } }],
         notes: {},
         approvedSourceRoot: directory,
         viewerOrigin: origin,
@@ -134,8 +136,10 @@ test('connect sends origin-bound auth headers only to the manifest request and s
         const result = await connect(origin, { headersFile, configPath, artifactsRoot });
 
         assert.deepEqual(result.config, {
-          schemaVersion: 1,
-          decks: [validDeck],
+          schemaVersion: 2,
+          playerSchemaVersion: 1,
+          viewerBasePath: '/',
+          decks: [{ ...validDeck, routing: { kind: 'legacy-history' } }],
           notes: {},
           approvedSourceRoot: directory,
           viewerOrigin: origin,
@@ -202,8 +206,8 @@ test('rejects malformed CLI argument layouts before connecting', () => {
 
 test('rejects schema, protocol, malformed deck, and empty supported-deck lists', async () => {
   assert.throws(
-    () => validatePlayerDocument(playerDocument({ schemaVersion: 3 })),
-    /schemaVersion must be 1 or 2/,
+    () => validatePlayerDocument(playerDocument({ schemaVersion: 4 })),
+    /schemaVersion must be 1, 2, or 3/,
   );
   assert.throws(
     () => validatePlayerDocument(playerDocument({ protocolVersion: 2 })),
@@ -240,7 +244,11 @@ test('validates v2 revision-query playback and retains it in the discovered proj
     ],
   });
   assert.deepEqual(validatePlayerDocument(v2).decks, [
-    { ...validDeck, playback: { kind: 'revision-query', parameter: 'revision' } },
+    {
+      ...validDeck,
+      playback: { kind: 'revision-query', parameter: 'revision' },
+      routing: { kind: 'legacy-history' },
+    },
   ]);
   assert.throws(
     () => validatePlayerDocument(playerDocument({ schemaVersion: 2 })),
