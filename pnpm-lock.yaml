@@ -398,7 +398,7 @@ importers:
   packages/slidev-adapter:
     dependencies:
       '@slidock/protocol':
-        specifier: workspace:*
+        specifier: workspace:0.2.0
         version: link:../protocol
 
   packages/slidock:
@@ -410,10 +410,10 @@ importers:
         specifier: 0.25.0
         version: 0.25.0
       '@slidock/protocol':
-        specifier: workspace:*
+        specifier: workspace:0.2.0
         version: link:../protocol
       '@slidock/slidev-adapter':
-        specifier: workspace:*
+        specifier: workspace:0.2.0
         version: link:../slidev-adapter
       playwright-core:
         specifier: 1.63.0
