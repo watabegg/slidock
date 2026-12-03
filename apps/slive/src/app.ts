@@ -618,6 +618,7 @@ async function mountApp(): Promise<void> {
       }
       resetInteraction();
     }
+    if (!presenter && initialized) frames.setAudienceVisible(next.actual.visible === true);
     if (!presenter) return;
     if (leave?.state)
       leave.state.slideshowContinues =
@@ -863,6 +864,7 @@ async function mountApp(): Promise<void> {
   });
 
   initialized = true;
+  if (!presenter) frames.setAudienceVisible(slideshow.actual.visible === true);
   opened = initial.session.sessionRevision > 0;
   applySession(initial.session);
   void applySwitch(initial.deckSwitch).catch(fail);

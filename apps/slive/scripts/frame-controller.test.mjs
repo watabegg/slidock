@@ -65,7 +65,12 @@ class FakeFrame {
   }
 }
 
-function createController({ decks = defaultDecks, role = 'presenter', basePath = '/' } = {}) {
+function createController({
+  decks = defaultDecks,
+  role = 'presenter',
+  basePath = '/',
+  visible = true,
+} = {}) {
   const timers = new Map();
   const timerIds = new Set();
   let nextTimerId = 0;
@@ -97,6 +102,7 @@ function createController({ decks = defaultDecks, role = 'presenter', basePath =
     basePath,
     decks,
   });
+  controller.setAudienceVisible(visible);
   return { controller, frame, timerIds, timers, advance: (ms) => (now += ms) };
 }
 
@@ -804,6 +810,109 @@ function observeLifecycle(controller) {
   controller.callbacks.onStatus = (status) => statuses.push({ ...status });
   controller.callbacks.onInvalidated = (role) => invalidations.push(role);
   return { statuses, invalidations };
+}
+
+test('a hidden audience defers loading and renders the latest Rust state when shown', () => {
+  const { controller, frame, timers, advance } = createController({
+    role: 'audience',
+    visible: false,
+  });
+  const { statuses } = observeLifecycle(controller);
+  controller.update(state());
+  advance(20_000);
+  const latest = state({ page: 2, clickIndex: 1, sessionRevision: 2, blackout: true });
+  controller.update(latest);
+  assert.equal(frame.src, '');
+  assert.equal(controller.standby, null);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(statuses, []);
+
+  controller.setAudienceVisible(true);
+  assert.equal(new URL(frame.src).pathname, '/course/topic-one/2');
+  const src = frame.src;
+  controller.setAudienceVisible(true);
+  assert.equal(frame.src, src, 'duplicate observations do not reload');
+  const ready = pointerReady(frame, latest, 'shown');
+  frame.dispatch('load');
+  controller.message(ready);
+  assert.equal(frame.messages.at(-1)[0].nativeState.blackout, true);
+  controller.message(renderedMessage(ready, latest));
+  assert.equal(controller.pointerSupported(), true);
+  assert.deepEqual(
+    statuses.map(({ phase }) => phase),
+    ['loading', 'ready'],
+  );
+});
+
+for (const standby of [false, true]) {
+  test(`hiding cancels an unfinished ${standby ? 'standby' : 'active'} audience render`, () => {
+    const { controller, frame, timers, advance } = createController({ role: 'audience' });
+    const initial = state();
+    controller.update(initial);
+    if (standby) {
+      const ready = pointerReady(frame, initial, 'confirmed');
+      frame.dispatch('load');
+      controller.message(ready);
+      controller.message(renderedMessage(ready, initial));
+      controller.update(state({ deckId: 'other', sessionRevision: 2 }));
+    }
+    const target = standby ? controller.standby : controller.active;
+    const previous = target.desired;
+    const old = pointerReady(target.frame, previous, 'unfinished');
+    const timeout = timers.get(target.timer);
+    const { statuses } = observeLifecycle(controller);
+    controller.setAudienceVisible(false);
+    assert.equal(target.frame.src, '');
+    assert.equal(timers.size, 0);
+    if (standby) assert.equal(controller.active.renderConfirmed, true);
+    advance(20_000);
+    timeout.callback();
+    controller.message(old);
+    const latest = { ...previous, page: 2, clickIndex: 1, sessionRevision: 3 };
+    controller.update(latest);
+    controller.setAudienceVisible(true);
+    const next = standby ? controller.standby : controller.active;
+    timeout.callback();
+    controller.message(old);
+    const ready = pointerReady(next.frame, latest, 'visible');
+    next.frame.dispatch('load');
+    controller.message(ready);
+    controller.message(renderedMessage(ready, latest));
+    assert.equal(controller.active.frame, next.frame);
+    assert.deepEqual(
+      statuses.map(({ phase }) => phase),
+      ['loading', 'ready'],
+    );
+  });
+}
+
+for (const failure of ['bridge failure', 'timeout']) {
+  test(`an audience ${failure} while visible still requires explicit retry after hide/show`, () => {
+    const { controller, frame, timers, advance } = createController({ role: 'audience' });
+    const initial = state();
+    controller.update(initial);
+    const src = frame.src;
+    if (failure === 'timeout') {
+      advance(15_000);
+      timers.get(controller.active.timer).callback();
+    } else {
+      failFrom(controller, frame, 'broken', new URL(src).searchParams.get('nativeMount'));
+    }
+    const { statuses } = observeLifecycle(controller);
+    controller.setAudienceVisible(false);
+    controller.setAudienceVisible(true);
+    assert.equal(frame.src, src);
+    assert.equal(controller.active.attempt.phase, 'failed');
+    assert.deepEqual(statuses, []);
+
+    controller.setAudienceVisible(false);
+    controller.retry();
+    assert.equal(frame.src, '', 'an explicit hidden retry is also deferred');
+    assert.equal(timers.size, 0);
+    controller.setAudienceVisible(true);
+    assert.notEqual(frame.src, src);
+    assert.equal(statuses.at(-1).phase, 'loading');
+  });
 }
 
 for (const order of ['load-first', 'ready-first']) {

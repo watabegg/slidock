@@ -93,6 +93,9 @@ async function startApp(role = 'presenter') {
       }
       discardPreparation() {}
       discardResync() {}
+      setAudienceVisible(visible) {
+        this.visible = visible;
+      }
       setPointerCapture(enabled) {
         this.capturing = enabled;
       }
@@ -422,6 +425,17 @@ test('watchdog failure, fresh retry, settings OFF and document changes preserve 
   await tick();
   assert.ok(fresh.cancelled().includes(reopened.requestId));
   assert.equal(first.documentToken, 'presenter-doc');
+});
+
+test('audience rendering follows observed slideshow visibility and ignores stale observations', async () => {
+  const audience = await startApp('audience');
+  assert.equal(audience.poc.frames.visible, true);
+  audience.emit('slideshow-state', { revision: 2, phase: 'hidden', actual: { visible: false } });
+  assert.equal(audience.poc.frames.visible, false);
+  audience.emit('slideshow-state', { revision: 3, phase: 'confirmed', actual: { visible: true } });
+  assert.equal(audience.poc.frames.visible, true);
+  audience.emit('slideshow-state', { revision: 2, phase: 'hidden', actual: { visible: false } });
+  assert.equal(audience.poc.frames.visible, true);
 });
 
 test('frame statuses and retry are scoped by role and attempt and overflow reloads without writing notes', async () => {

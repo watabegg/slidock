@@ -1,0 +1,36 @@
+{
+  "classification": {
+    "main_f111e8d_preexisting": true,
+    "xvfb_only": false,
+    "product_bug": true
+  },
+  "checks": {
+    "slive_test": {
+      "exit": 0,
+      "passed": 94
+    },
+    "slive_typecheck": {
+      "exit": 0
+    },
+    "pnpm_check": {
+      "exit": 0,
+      "passed": 698,
+      "skipped": 11
+    },
+    "cargo_desktop_test": {
+      "exit": 0,
+      "passed": 81,
+      "ignored": 1,
+      "workspace": "/tmp/slive-aud-main/apps/slive"
+    },
+    "native_evidence": {
+      "exit": 0,
+      "cases": 8,
+      "summary": "/home/watabegg/slidock/artifacts/subpath/aud/summary.json"
+    }
+  },
+  "evidence": "/home/watabegg/slidock/artifacts/subpath/aud",
+  "production_rust_changed": false,
+  "committed": false,
+  "pushed": false
+}

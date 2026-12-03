@@ -237,6 +237,7 @@ declare global {
   interface NativeFrameControllerInstance {
     readonly stats: NativeFrameStats;
     update(state: NativeSession): void;
+    setAudienceVisible(visible: boolean): void;
     retry(): void;
     reload(): void;
     prepare(state: NativeSession): Promise<'ready' | 'failed' | 'cancelled'>;
