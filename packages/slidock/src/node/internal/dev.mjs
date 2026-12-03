@@ -8,6 +8,7 @@ import { startSlidevDev, readDevDeck } from '@slidock/slidev-adapter/dev-runtime
 import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
 import { categoriesForDecks, encodeDeckPath, publicFrontmatter } from './catalog.mjs';
 import { normalizeBasePath, stripBasePath, withBasePath } from './base-path.mjs';
+import { deckEntry } from './static-entries.mjs';
 import {
   createFrontendEntryPlugin,
   frontendEntryId,
@@ -313,7 +314,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
       return {
         id: deck.id,
         title: deck.title ?? (deck.snapshot.title || deck.id),
-        entry: withBasePath(basePath, `/${encodeDeckPath(deck.id)}/1`),
+        entry: deckEntry(basePath, deck.id, config.nativePlayback),
         pages: deck.snapshot.pages,
         revision,
         categoryPath: deck.categoryPath,
@@ -546,7 +547,11 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
           JSON.stringify(previous.map((deck) => deck.id))
         )
           collectionChanged = true;
-        if (oldThumbnails !== nextConfig.thumbnails) collectionChanged = true;
+        if (
+          oldThumbnails !== nextConfig.thumbnails ||
+          config.nativePlayback !== nextConfig.nativePlayback
+        )
+          collectionChanged = true;
         if (closed) {
           await Promise.allSettled(staged.map((deck) => deck.server.close()));
           return;

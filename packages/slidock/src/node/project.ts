@@ -5,6 +5,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HubBuildError, type HubBuildOptions } from './config.js';
 import { normalizeBasePath } from './internal/base-path.mjs';
+import { normalizeNativePlayback } from './internal/static-entries.mjs';
 
 export type SlidockConfig = Omit<
   HubBuildOptions,
@@ -55,6 +56,7 @@ const configKeys = new Set([
   'allowEmpty',
   'home',
   'basePath',
+  'nativePlayback',
 ]);
 
 /** Return the supplied typed config unchanged so callers keep their literal types. */
@@ -164,7 +166,8 @@ function validateConfig(value: unknown, configPath?: string): Record<string, unk
   }
 
   try {
-    normalizeBasePath(value.basePath as string | undefined);
+    const basePath = normalizeBasePath(value.basePath as string | undefined);
+    normalizeNativePlayback(value.nativePlayback, basePath);
   } catch (error) {
     throw configError(error instanceof Error ? error.message : String(error), error);
   }

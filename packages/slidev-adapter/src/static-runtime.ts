@@ -214,3 +214,10 @@ export function stableJson(value: unknown): string | undefined {
 
 export { patchNavControls } from './nav-controls.js';
 export { patchThumbnailScale } from './thumbnail.js';
+export {
+  checkStaticRouteSetup,
+  patchStaticSources,
+  staticEntryFeatures,
+  staticEntryPaths,
+  staticRouterSource,
+} from './static-source-patch.js';

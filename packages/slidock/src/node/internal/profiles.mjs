@@ -5,13 +5,20 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
+import { staticEntryPaths } from '@slidock/slidev-adapter/static-runtime';
 import { normalizeModulePath } from '@slidock/slidev-adapter/runtime';
 import { categoriesForDecks } from './catalog.mjs';
 import { buildGraph } from './graph.mjs';
 import { buildEmptyCollection } from './empty.mjs';
 import { injectHomeConfig } from './home-config.mjs';
 import { normalizeBasePath, withBasePath } from './base-path.mjs';
-import { makeNativeUnsupportedForSubpath } from './native-base-path.mjs';
+import {
+  nativePlayerDocument,
+  normalizeNativePlayback,
+  publicRouting,
+  staticNotFound,
+  writeStaticEntries,
+} from './static-entries.mjs';
 
 const jobScript = fileURLToPath(new URL('./job.mjs', import.meta.url));
 const probeScript = fileURLToPath(new URL('./profile-probe.mjs', import.meta.url));
@@ -128,7 +135,10 @@ async function buildProfiles(job) {
       const profile = job.profiles[deck.profile];
       const output = join(jobs, `probe-${index}.json`);
       const jobFile = join(jobs, `probe-${index}-job.json`);
-      await writeFile(jobFile, JSON.stringify({ profile, deck, sourceRoot, output }));
+      await writeFile(
+        jobFile,
+        JSON.stringify({ profile, deck, sourceRoot, output, nativePlayback: job.nativePlayback }),
+      );
       await run(probeScript, jobFile, workDir);
       const probe = JSON.parse(await readFile(output, 'utf8'));
       const signature = job.isolateDecks
@@ -155,7 +165,10 @@ async function buildProfiles(job) {
     await mkdir(site, { recursive: true });
     const allDecks = [];
     const groupDescriptions = [];
-    const nativePlayer = { schemaVersion: 1, protocolVersion: 1, decks: [], unsupportedDecks: [] };
+    const isStatic = job.nativePlayback === 'static';
+    const staticEntries = [];
+    const covers = new Map(decks.map(({ id, cover }) => [id, cover]));
+    const nativePlayer = { decks: [], unsupportedDecks: [] };
     let homeHtml;
     for (const group of groups.values()) {
       const groupWorkDir = join(workDir, 'groups', group.id);
@@ -170,6 +183,7 @@ async function buildProfiles(job) {
         navigation: job.navigation,
         home: job.home,
         basePath,
+        nativePlayback: job.nativePlayback,
         offline: job.offline,
         chromiumExecutable: job.chromiumExecutable,
         bootstrap: 'sync',
@@ -196,16 +210,31 @@ async function buildProfiles(job) {
       nativePlayer.unsupportedDecks.push(...player.unsupportedDecks);
       const html = await readFile(join(childSite, 'index.html'), 'utf8');
       homeHtml ||= html;
+      const contexts = isStatic
+        ? new Map(
+            JSON.parse(await readFile(join(groupWorkDir, 'static-contexts.json'), 'utf8')).map(
+              (context) => [context.deckId, context],
+            ),
+          )
+        : null;
       for (const deck of manifest.decks) {
-        const deckIndex = `${deck.id}/index.html`;
-        await mkdir(dirname(join(site, deckIndex)), { recursive: true });
-        await writeFile(join(site, deckIndex), html);
+        let pages;
+        if (isStatic) {
+          const context = contexts.get(deck.id);
+          pages = staticEntryPaths(context);
+          staticEntries.push({ context, html, cover: covers.get(deck.id) });
+        } else {
+          const deckIndex = `${deck.id}/index.html`;
+          await mkdir(dirname(join(site, deckIndex)), { recursive: true });
+          await writeFile(join(site, deckIndex), html);
+          pages = [deckIndex];
+        }
         allDecks.push({
           ...deck,
           group: group.id,
           assets: [
             ...deck.assets.map((file) => `${prefix}/${file}`),
-            deckIndex,
+            ...pages,
             `thumbnails/${deck.id}.png`,
           ],
         });
@@ -230,7 +259,7 @@ async function buildProfiles(job) {
     );
     nativePlayer.decks.sort((left, right) => compare(left.id, right.id));
     nativePlayer.unsupportedDecks.sort((left, right) => compare(left.id, right.id));
-    const outputNativePlayer = makeNativeUnsupportedForSubpath(nativePlayer, allDecks, basePath);
+    const outputNativePlayer = nativePlayerDocument(job.nativePlayback, basePath, nativePlayer);
     await writeFile(
       join(site, 'native-player.json'),
       JSON.stringify(outputNativePlayer, null, 2) + '\n',
@@ -246,7 +275,7 @@ async function buildProfiles(job) {
       groups: groupDescriptions,
       commonAssets: [],
       decks: allDecks,
-      ...(basePath === '/' ? {} : { basePath }),
+      ...publicRouting(job.nativePlayback, basePath),
     };
     const catalog = {
       schemaVersion: 1,
@@ -280,9 +309,16 @@ async function buildProfiles(job) {
       ),
     };
     await writeFile(join(site, 'index.html'), injectHomeConfig(homeHtml, job.home));
-    await writeFile(join(site, '404.html'), homeHtml);
+    await writeFile(join(site, '404.html'), isStatic ? staticNotFound(basePath) : homeHtml);
     await writeFile(join(site, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     await writeFile(join(site, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n');
+    if (isStatic)
+      await writeStaticEntries({
+        site,
+        entries: staticEntries,
+        basePath,
+        thumbnails: job.thumbnails,
+      });
     const files = await measureSite(site);
     const ownedAssets = new Set(allDecks.flatMap((deck) => deck.assets));
     manifest.commonAssets = files
@@ -323,6 +359,10 @@ export async function buildEngine(job) {
   if (job?.kind !== 'build' && job?.kind !== 'group')
     throw new Error(`Unsupported Hub build job kind: ${job?.kind}`);
   validateCoreJob(job);
+  job = {
+    ...job,
+    nativePlayback: normalizeNativePlayback(job.nativePlayback, normalizeBasePath(job.basePath)),
+  };
   if (job.kind === 'build' && Array.isArray(job.decks) && job.decks.length === 0) {
     if (!job.allowEmpty) throw new Error('An empty deck collection requires allowEmpty: true');
     return buildEmptyCollection(job);
@@ -337,5 +377,5 @@ export async function buildEngine(job) {
       throw new Error('Profile mode requires profiles and decks together');
     return buildProfiles(job);
   }
-  return buildGraph(job);
+  return buildGraph(job, buildProfiles);
 }

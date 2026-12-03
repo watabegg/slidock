@@ -38,10 +38,10 @@ function encodePathSegments(segments) {
   return segments.map((segment) => encodeURIComponent(segment)).join('/');
 }
 
-function decodePathSegments(pathname) {
+function decodePathSegments(pathname, directoryIndex = false) {
   if (typeof pathname !== 'string' || !pathname.startsWith('/')) return null;
   try {
-    return pathname
+    return (directoryIndex ? pathname.replace(/\/$/, '') : pathname)
       .slice(1)
       .split('/')
       .map((segment) => decodeURIComponent(segment));
@@ -64,6 +64,7 @@ function validateDecks(manifest, { allowEmpty = false, basePath = '/' } = {}) {
   }
 
   const ids = new Set();
+  const directoryIndex = manifest.staticRoutes?.kind === 'directory-index';
   return manifest.decks.map((deck, index) => {
     const id = deck?.id;
     const segments = splitSafeDeckId(id);
@@ -76,7 +77,10 @@ function validateDecks(manifest, { allowEmpty = false, basePath = '/' } = {}) {
     if (typeof deck.entry !== 'string' || !Number.isInteger(deck.pages) || deck.pages < 1) {
       throw new Error(`manifest.json deck ${id} must include an entry and a positive pages count`);
     }
-    const expectedEntry = withBasePath(basePath, `/${encodePathSegments(segments)}/1`);
+    const expectedEntry = withBasePath(
+      basePath,
+      `/${encodePathSegments(segments)}/1${directoryIndex ? '/' : ''}`,
+    );
     let entry;
     try {
       entry = new URL(deck.entry, 'http://slidev-lab.invalid');
@@ -87,7 +91,7 @@ function validateDecks(manifest, { allowEmpty = false, basePath = '/' } = {}) {
     if (
       entry.origin !== 'http://slidev-lab.invalid' ||
       localPathname === null ||
-      !sameSegments(decodePathSegments(localPathname), [...segments, '1'])
+      !sameSegments(decodePathSegments(localPathname, directoryIndex), [...segments, '1'])
     ) {
       throw new Error(`manifest.json deck ${id} entry must be ${expectedEntry}`);
     }
@@ -96,7 +100,7 @@ function validateDecks(manifest, { allowEmpty = false, basePath = '/' } = {}) {
     if (deck.thumbnail?.src !== undefined && deck.thumbnail.src !== src) {
       throw new Error(`manifest.json deck ${id} thumbnail src must be ${src}`);
     }
-    return { id, segments, src };
+    return { id, segments, src, entry: expectedEntry, directoryIndex };
   });
 }
 
@@ -216,8 +220,7 @@ async function generateDeckThumbnail({
     });
 
     const routeSegments = [...deck.segments, '1'];
-    const routePath = withBasePath(basePath, `/${encodePathSegments(routeSegments)}`);
-    const route = new URL(routePath, origin);
+    const route = new URL(deck.entry, origin);
     route.searchParams.set('embedded', 'true');
     route.searchParams.set('labThumbnail', 'true');
     const response = await page.goto(route.href, {
@@ -230,7 +233,7 @@ async function generateDeckThumbnail({
       );
     }
     const localPathname = stripBasePath(new URL(page.url()).pathname, basePath);
-    if (!sameSegments(decodePathSegments(localPathname), routeSegments)) {
+    if (!sameSegments(decodePathSegments(localPathname, deck.directoryIndex), routeSegments)) {
       throw new Error(`deck ${deck.id} navigated to an unexpected route: ${page.url()}`);
     }
 

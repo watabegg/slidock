@@ -7,6 +7,13 @@ import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
 import { injectHomeConfig, injectSiteBase } from './home-config.mjs';
 import { normalizeBasePath } from './base-path.mjs';
 import {
+  nativePlayerDocument,
+  publicRouting,
+  staticFavicon,
+  staticNotFound,
+  writeStaticEntries,
+} from './static-entries.mjs';
+import {
   createFrontendEntryPlugin,
   frontendEntryId,
   resolveFrontendVue,
@@ -28,6 +35,7 @@ async function listFiles(root) {
 export async function buildEmptyCollection(job) {
   const started = performance.now();
   const basePath = normalizeBasePath(job.basePath);
+  const isStatic = job.nativePlayback === 'static';
   const workDir = job.workDir;
   const site = join(workDir, 'site');
   const viteRoot = join(workDir, 'vite-root');
@@ -71,13 +79,17 @@ export async function buildEmptyCollection(job) {
   });
 
   const indexPath = join(site, 'index.html');
-  const baseHtml = injectSiteBase(await readFile(indexPath, 'utf8'), basePath);
+  const compiledHtml = await readFile(indexPath, 'utf8');
+  const baseHtml = injectSiteBase(
+    isStatic ? staticFavicon(compiledHtml, basePath) : compiledHtml,
+    basePath,
+  );
   const homeHtml = job.home === undefined ? baseHtml : injectHomeConfig(baseHtml, job.home);
   await writeFile(indexPath, homeHtml);
-  await writeFile(join(site, '404.html'), baseHtml);
+  await writeFile(join(site, '404.html'), isStatic ? staticNotFound(basePath) : baseHtml);
 
   const catalog = { schemaVersion: 1, categories: [], decks: [] };
-  const nativePlayer = { schemaVersion: 1, protocolVersion: 1, decks: [], unsupportedDecks: [] };
+  const nativePlayer = nativePlayerDocument(job.nativePlayback, basePath);
   const manifest = {
     schemaVersion: 1,
     runtimeVersion: 'none',
@@ -88,11 +100,13 @@ export async function buildEmptyCollection(job) {
     groups: [],
     commonAssets: [],
     decks: [],
-    ...(basePath === '/' ? {} : { basePath }),
+    ...publicRouting(job.nativePlayback, basePath),
   };
   await writeFile(join(site, 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`);
   await writeFile(join(site, 'native-player.json'), `${JSON.stringify(nativePlayer, null, 2)}\n`);
   await writeFile(join(site, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  if (isStatic)
+    await writeStaticEntries({ site, entries: [], basePath, thumbnails: job.thumbnails });
   manifest.commonAssets = (await listFiles(site))
     .map((file) => relative(site, file).split(sep).join('/'))
     .sort();

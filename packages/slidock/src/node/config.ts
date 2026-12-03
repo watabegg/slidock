@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, matchesGlob, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discoverDecks } from './internal/catalog.mjs';
+import { normalizeNativePlayback, validateStaticDeckId } from './internal/static-entries.mjs';
 import { normalizeBasePath } from './internal/base-path.mjs';
 
 export class HubBuildError extends Error {
@@ -56,6 +57,7 @@ export interface HubHomeOptions {
 export type HubThumbnailMode = 'auto' | 'none';
 export interface HubBuildOptions {
   basePath?: string;
+  nativePlayback?: 'static' | 'legacy';
   frontendEntry?: string;
   navigation?: HubNavigationOptions;
   configPath?: string;
@@ -81,6 +83,7 @@ export interface HubBuildOptions {
 }
 export interface NormalizedHubConfig {
   basePath: string;
+  nativePlayback: 'static' | 'legacy';
   sourceRoot: string;
   outDir: string;
   dependencyRoot: string;
@@ -123,6 +126,7 @@ function record(value: unknown): value is Record<string, unknown> {
 const reservedId = /[\u0000-\u001f\u007f\\:?#[\]@!$&'()*+,;=%]/u;
 const keys = new Set([
   'basePath',
+  'nativePlayback',
   'frontendEntry',
   'navigation',
   'sourceRoot',
@@ -362,6 +366,7 @@ export async function normalizeHubConfig(options: HubBuildOptions): Promise<Norm
       if (keys.has(key) && value !== undefined) input[key] = value;
     const defaults = defaultToolchain();
     const basePath = normalizeBasePath(input.basePath as string | undefined);
+    const nativePlayback = normalizeNativePlayback(input.nativePlayback, basePath);
     const sourceRoot = await realpath(absolute(input.sourceRoot, base, 'sourceRoot'));
     if (!(await stat(sourceRoot)).isDirectory())
       throw new HubBuildError('CONFIG', 'sourceRoot must be a directory');
@@ -465,6 +470,7 @@ export async function normalizeHubConfig(options: HubBuildOptions): Promise<Norm
         );
       const id = selection === 'discover' ? (metadata.id ?? discoveredId) : rawDeck.id;
       if (!validDeckId(id)) throw new HubBuildError('CONFIG', `invalid deck id: ${String(id)}`);
+      if (nativePlayback === 'static') validateStaticDeckId(id);
       if (finalIds.has(id)) throw new HubBuildError('CONFIG', `duplicate deck id: ${id}`);
       finalIds.add(id);
       const entry = await realpath(
@@ -521,6 +527,7 @@ export async function normalizeHubConfig(options: HubBuildOptions): Promise<Norm
       throw new HubBuildError('CONFIG', `No Slidev decks found in ${sourceRoot}`);
     return {
       basePath,
+      nativePlayback,
       sourceRoot,
       outDir,
       dependencyRoot,

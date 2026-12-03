@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildHub } from '../dist/node/build.js';
 import { fingerprintOfflineSite } from '../src/node/internal/fingerprint-offline.mjs';
-import { makeNativeUnsupportedForSubpath } from '../src/node/internal/native-base-path.mjs';
+import { validatePlayerDocument } from '@slidock/protocol/contracts';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -85,7 +85,7 @@ test(
     );
 
     for (const deck of manifest.decks) {
-      assert.equal(deck.entry, `/slides/${deck.id}/1`);
+      assert.equal(deck.entry, `/slides/${deck.id}/1/`);
       const expectedAsset = deck.id === 'first' ? 'covers/first.svg' : `thumbnails/${deck.id}.svg`;
       assert.equal(deck.thumbnail.src, `/slides/${expectedAsset}`);
       assert(deck.assets.every((asset) => !asset.startsWith('/')));
@@ -113,7 +113,7 @@ test(
         for (const document of [groupManifest, groupCatalog]) {
           const groupDeck = document.decks.find((deck) => deck.id === id);
           assert.deepEqual(groupDeck.thumbnail, rootDeck.thumbnail);
-          assert.equal(groupDeck.entry, `/slides/${id}/1`);
+          assert.equal(groupDeck.entry, `/slides/${id}/1/`);
           if (document === groupManifest)
             assert(groupDeck.assets.every((asset) => !asset.startsWith('/')));
         }
@@ -124,39 +124,22 @@ test(
     const home = await readFile(join(site, 'index.html'), 'utf8');
     const fallback = await readFile(join(site, '404.html'), 'utf8');
     assert(home.includes('<meta name="slidock-base" content="/slides/">'));
-    assert(fallback.includes('<meta name="slidock-base" content="/slides/">'));
+    assert(fallback.includes('href="/slides/"'));
+    assert(!fallback.includes('<script'));
+    assert.deepEqual(manifest.staticRoutes, { kind: 'directory-index', version: 1 });
     const native = JSON.parse(await readFile(join(site, 'native-player.json'), 'utf8'));
-    assert.deepEqual(native.decks, []);
+    const validated = validatePlayerDocument(native, { expectedBasePath: '/slides/' });
+    assert.equal(validated.schemaVersion, 3);
+    for (const deck of validated.decks) {
+      assert.equal(deck.entry, `/slides/${deck.id}/1/`);
+      assert.equal(deck.routing.kind, 'directory-index');
+    }
     assert.deepEqual(
-      native.unsupportedDecks.map((deck) => deck.id),
+      [...native.decks, ...native.unsupportedDecks].map(({ id }) => id).sort(),
       [...ids].sort(),
     );
-    assert(native.unsupportedDecks.every((deck) => /root deployment path/u.test(deck.reason)));
-    assert.equal(new Set(native.unsupportedDecks.map((deck) => deck.id)).size, ids.length);
   },
 );
-
-test('subpath native conversion preserves existing unsupported IDs and avoids duplicates', () => {
-  const document = {
-    schemaVersion: 1,
-    protocolVersion: 1,
-    decks: [{ id: 'supported', revision: 'a'.repeat(64), entry: '/supported/1', clickTotals: [0] }],
-    unsupportedDecks: [{ id: 'legacy', reason: 'already unsupported by the parser' }],
-  };
-  const output = makeNativeUnsupportedForSubpath(
-    document,
-    [{ id: 'supported' }, { id: 'legacy' }],
-    '/slides/',
-  );
-
-  assert.deepEqual(output.decks, []);
-  assert.deepEqual(output.unsupportedDecks, [
-    { id: 'legacy', reason: 'already unsupported by the parser' },
-    { id: 'supported', reason: 'Native playback requires a root deployment path.' },
-  ]);
-  assert.equal(new Set(output.unsupportedDecks.map((deck) => deck.id)).size, 2);
-  assert.equal(makeNativeUnsupportedForSubpath(document, [], '/'), document);
-});
 
 test('offline fingerprinting rewrites mounted profile asset URLs and relative imports', async (t) => {
   const site = await temporary(t, 'slidock-subpath-fingerprint-');
@@ -255,8 +238,9 @@ test(
     const manifest = JSON.parse(await readFile(join(site, 'manifest.json'), 'utf8'));
     assert.equal(manifest.basePath, '/slides/');
     assert.deepEqual(JSON.parse(await readFile(join(site, 'native-player.json'), 'utf8')), {
-      schemaVersion: 1,
+      schemaVersion: 3,
       protocolVersion: 1,
+      basePath: '/slides/',
       decks: [],
       unsupportedDecks: [],
     });

@@ -191,8 +191,9 @@ test(
     assert(manifest.commonAssets.includes('favicon.svg'));
     assert(manifest.commonAssets.some((asset) => asset.startsWith('assets/')));
     assert.deepEqual(JSON.parse(await readFile(join(root, 'site', 'native-player.json'), 'utf8')), {
-      schemaVersion: 1,
+      schemaVersion: 3,
       protocolVersion: 1,
+      basePath: '/',
       decks: [],
       unsupportedDecks: [],
     });
