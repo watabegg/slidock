@@ -16,6 +16,15 @@ pub struct Deck {
     pub click_totals: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback: Option<DeckPlayback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing: Option<DeckRouting>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DeckRouting {
+    LegacyHistory,
+    DirectoryIndex,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -309,6 +318,7 @@ mod tests {
                 revision: "a".into(),
                 entry: "/aaa/aaa1/1".into(),
                 click_totals: vec![0, 2, 0],
+                routing: None,
                 playback: None,
             },
             Deck {
@@ -316,6 +326,7 @@ mod tests {
                 revision: "b".into(),
                 entry: "/bbb/bbb1/1".into(),
                 click_totals: vec![0],
+                routing: None,
                 playback: None,
             },
         ])

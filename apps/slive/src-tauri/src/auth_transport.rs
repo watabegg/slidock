@@ -1,4 +1,9 @@
-//! Read-only, origin-bound authentication transport. Secrets stay in this process.
+//! Read-only authentication transport bound to the configured origin and base path.
+
+use crate::site_url::{
+    add_slash_location, canonical_base_path, raw_target, resource_path, strip_native_query,
+};
+use slive_core::Deck;
 
 use reqwest::{
     Method, Url,
@@ -206,61 +211,23 @@ impl AuthHeaders {
         Ok(Self { origin, headers })
     }
 
-    fn upstream_url(&self, target: &str) -> Result<Url, ()> {
-        if !target.starts_with('/')
-            || target.starts_with("//")
-            || target
-                .bytes()
-                .any(|b| b <= 0x20 || b >= 0x7f || b == b'\\' || b == b'#')
+    fn upstream_url(&self, target: &str, base: &str) -> Result<Url, ()> {
+        if target
+            .bytes()
+            .any(|b| !(0x21..=0x7e).contains(&b) || matches!(b, b'\\' | b'#'))
         {
             return Err(());
         }
-        let path = target.split('?').next().ok_or(())?;
-        // Reject dangerous encoded path separators, controls, '%' (nested escapes),
-        // and dot segments before URL normalization can hide traversal attempts.
-        let mut decoded = Vec::new();
-        let raw = path.as_bytes();
-        let mut i = 0;
-        while i < raw.len() {
-            if raw[i] == b'%' {
-                if i + 2 >= raw.len() {
-                    return Err(());
-                }
-                let digit = |b: u8| (b as char).to_digit(16).ok_or(()).map(|n| n as u8);
-                let b = digit(raw[i + 1])? * 16 + digit(raw[i + 2])?;
-                if b <= 0x20 || b == 0x7f || matches!(b, b'/' | b'\\' | b'%') {
-                    return Err(());
-                }
-                decoded.push(b);
-                i += 3;
-            } else {
-                decoded.push(raw[i]);
-                i += 1;
-            }
-        }
-        if decoded
-            .split(|b| *b == b'/')
-            .any(|segment| segment == b"." || segment == b"..")
+        let (path, query) = raw_target(target);
+        resource_path(path, base).ok_or(())?;
+        let query = strip_native_query(query);
+        let origin = self.origin.origin().ascii_serialization();
+        let url = Url::parse(&format!("{origin}{path}{query}")).map_err(|_| ())?;
+        if url.origin() != self.origin.origin()
+            || url.path() != path
+            || url.query() != query.strip_prefix('?')
         {
             return Err(());
-        }
-        let mut url = self.origin.join(target).map_err(|_| ())?;
-        if url.origin() != self.origin.origin() {
-            return Err(());
-        }
-        let query: Vec<_> = url
-            .query_pairs()
-            .filter(|(name, _)| {
-                !matches!(
-                    name.as_ref(),
-                    "nativeParentOrigin" | "nativeMount" | "nativeProtocol"
-                )
-            })
-            .map(|(name, value)| (name.into_owned(), value.into_owned()))
-            .collect();
-        url.set_query(None);
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
         }
         Ok(url)
     }
@@ -284,8 +251,15 @@ impl LocalResponse {
     }
 }
 
-fn fetch(client: &Client, auth: &AuthHeaders, method: Method, target: &str) -> LocalResponse {
-    let Ok(url) = auth.upstream_url(target) else {
+fn fetch(
+    client: &Client,
+    auth: &AuthHeaders,
+    base: &str,
+    decks: &[Deck],
+    method: Method,
+    target: &str,
+) -> LocalResponse {
+    let Ok(url) = auth.upstream_url(target, base) else {
         return LocalResponse::error(400, "Unsupported asset URL");
     };
     let head = method == Method::HEAD;
@@ -300,6 +274,35 @@ fn fetch(client: &Client, auth: &AuthHeaders, method: Method, target: &str) -> L
         );
     };
     let status = response.status();
+    if status.is_redirection() {
+        let (path, query) = raw_target(target);
+        let mut locations = response.headers().get_all("location").iter();
+        if status == reqwest::StatusCode::MOVED_PERMANENTLY
+            && let Some(location) = locations.next().and_then(|value| value.to_str().ok())
+            && locations.next().is_none()
+            && add_slash_location(
+                &auth.origin.origin().ascii_serialization(),
+                base,
+                decks,
+                path,
+                &strip_native_query(query),
+                location,
+            )
+        {
+            // Return the normalized path to the browser. Its next request goes
+            // through the same boundary check and is ineligible for a second 301.
+            return LocalResponse {
+                status: 301,
+                headers: vec![("Location".into(), format!("{path}/{query}"))],
+                body: Vec::new(),
+                length: 0,
+            };
+        }
+        return LocalResponse::error(502, "Upstream redirect rejected");
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return LocalResponse::error(404, "Upstream asset not found");
+    }
     if matches!(status.as_u16(), 401 | 403) {
         return LocalResponse::error(
             status.as_u16(),
@@ -307,10 +310,7 @@ fn fetch(client: &Client, auth: &AuthHeaders, method: Method, target: &str) -> L
         );
     }
     if !status.is_success() {
-        return LocalResponse::error(
-            502,
-            "Upstream did not return a successful asset; redirects and login pages are not followed",
-        );
+        return LocalResponse::error(502, "Upstream did not return a successful asset");
     }
     if response
         .content_length()
@@ -401,9 +401,11 @@ fn respond(stream: &mut TcpStream, response: LocalResponse, head: bool) {
         200 => "OK",
         204 => "No Content",
         206 => "Partial Content",
+        301 => "Moved Permanently",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
+        404 => "Not Found",
         405 => "Method Not Allowed",
         431 => "Request Header Fields Too Large",
         502 => "Bad Gateway",
@@ -424,7 +426,17 @@ fn respond(stream: &mut TcpStream, response: LocalResponse, head: bool) {
 
 /// Start a process-lifetime, four-worker GET/HEAD server on an ephemeral loopback port.
 /// The private binding file is read once, and only its configured headers go upstream.
-pub fn start(origin: &str, headers_file: &Path) -> Result<String, String> {
+pub fn start(
+    origin: &str,
+    base: &str,
+    decks: Vec<Deck>,
+    headers_file: &Path,
+) -> Result<String, String> {
+    if !canonical_base_path(base) {
+        return Err("invalid authentication transport base path".into());
+    }
+    let base: Arc<str> = base.into();
+    let decks: Arc<[Deck]> = decks.into();
     let auth = Arc::new(AuthHeaders::load(origin, headers_file)?);
     let qa_cert = std::env::var_os("NATIVE_POC_QA_LOCALHOST_CERT").map(std::path::PathBuf::from);
     let client = build_client(
@@ -446,6 +458,8 @@ pub fn start(origin: &str, headers_file: &Path) -> Result<String, String> {
     for listener in listeners {
         let client = client.clone();
         let auth = Arc::clone(&auth);
+        let base = Arc::clone(&base);
+        let decks = Arc::clone(&decks);
         let host = host.clone();
         std::thread::spawn(move || {
             for connection in listener.incoming() {
@@ -457,7 +471,7 @@ pub fn start(origin: &str, headers_file: &Path) -> Result<String, String> {
                 let (response, head) = match read_request(&mut stream, &host) {
                     Ok((method, target)) => {
                         let head = method == Method::HEAD;
-                        (fetch(&client, &auth, method, &target), head)
+                        (fetch(&client, &auth, &base, &decks, method, &target), head)
                     }
                     Err(status) => (
                         LocalResponse::error(status, "Invalid read-only loopback request"),
@@ -752,11 +766,11 @@ mod tests {
             "/a b",
         ] {
             assert!(
-                auth.upstream_url(target).is_err(),
+                auth.upstream_url(target, "/").is_err(),
                 "accepted unsafe asset URL"
             );
         }
-        let url = auth.upstream_url("/deck/2?nativeMount=1&nativeProtocol=2&nativeParentOrigin=tauri%3A%2F%2Flocalhost&nativePreview=1&embedded=1&clicks=2&v=test").unwrap();
+        let url = auth.upstream_url("/deck/2?nativeMount=1&nativeProtocol=2&nativeParentOrigin=tauri%3A%2F%2Flocalhost&nativePreview=1&embedded=1&clicks=2&v=test", "/").unwrap();
         assert_eq!(
             url.as_str(),
             "https://example.test/deck/2?nativePreview=1&embedded=1&clicks=2&v=test"
@@ -776,7 +790,7 @@ mod tests {
             )
         });
         let mut file = binding(&origin);
-        let proxy = start(&origin, file.path()).unwrap();
+        let proxy = start(&origin, "/", Vec::new(), file.path()).unwrap();
         // The file is read once per startup; later edits cannot change active secrets.
         file.as_file_mut().set_len(0).unwrap();
         file.rewind().unwrap();
@@ -840,7 +854,7 @@ mod tests {
             )
         });
         let file = binding(&origin);
-        let proxy = start(&origin, file.path()).unwrap();
+        let proxy = start(&origin, "/", Vec::new(), file.path()).unwrap();
         let response = request(&proxy, "GET", "/deck/index.html", "");
         assert!(response.starts_with("HTTP/1.1 502"));
         assert!(!response.to_ascii_lowercase().contains("location:"));
@@ -855,6 +869,116 @@ mod tests {
             target.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[test]
+    fn only_known_documents_get_one_redirect_with_the_original_local_query() {
+        const CLEAN: &str = "?clicks=2&probe=a%2bb&probe=a+b&&z=%7e";
+        const ORIGINAL: &str = "?clicks=2&nativeMount=mount&probe=a%2bb&nativeParentOrigin=local&probe=a+b&&%6EativeProtocol=1&z=%7e";
+        let (origin, seen, server) = upstream(7, |request| {
+            let target = request.split_whitespace().nth(1).unwrap();
+            let (path, _) = raw_target(target);
+            let location = match path {
+                "/slides/topic/demo/1" => format!("1/{CLEAN}"),
+                "/slides/topic/demo/1/" => {
+                    return "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK"
+                        .into();
+                }
+                "/slides/topic/demo/2" => "/slides/topic/demo/2/".into(),
+                "/slides/topic/demo/2/" => "/slides/topic/demo/2//".into(),
+                "/slides/topic/demo/3" => "/slides/topic/demo/3/".into(),
+                "/slides/catalog.json" => "/slides/catalog.json/".into(),
+                "/slides/Group%20One/%E9%9F%B3.woff" => {
+                    return "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .into();
+                }
+                _ => panic!("unexpected upstream path"),
+            };
+            format!(
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\nContent-Length: 0\r\nSet-Cookie: {SECRET}\r\nConnection: close\r\n\r\n"
+            )
+        });
+        let file = binding(&origin);
+        let decks = vec![Deck {
+            id: "topic/demo".into(),
+            revision: "r1".into(),
+            entry: "/slides/topic/demo/1/".into(),
+            click_totals: vec![2, 0],
+            playback: None,
+            routing: Some(slive_core::DeckRouting::DirectoryIndex),
+        }];
+        let proxy = start(&origin, "/slides/", decks, file.path()).unwrap();
+        for path in [
+            "/slides2/topic/demo/1",
+            "/%73lides/topic/demo/1",
+            "/slides/%2e%2e/secret",
+            "/slides/x%2fy",
+            "/slides/x%5cy",
+            "/slides/x%252f",
+            "/slides//x",
+        ] {
+            assert!(request(&proxy, "GET", path, "").starts_with("HTTP/1.1 400"));
+        }
+        assert!(seen.try_recv().is_err());
+
+        let path = "/slides/topic/demo/1";
+        let response = request(&proxy, "GET", &format!("{path}{ORIGINAL}"), "");
+        assert!(response.starts_with("HTTP/1.1 301"));
+        assert!(response.contains(&format!("Location: {path}/{ORIGINAL}\r\n")));
+        assert!(!response.contains(&origin));
+        assert!(!response.contains(SECRET));
+        assert!(!response.contains("Set-Cookie"));
+        let first = seen.recv().unwrap();
+        assert!(first.starts_with(&format!("GET {path}{CLEAN} HTTP/1.1")));
+        assert!(first.contains(SECRET));
+
+        let canonical = request(&proxy, "GET", &format!("{path}/{ORIGINAL}"), "");
+        assert!(canonical.starts_with("HTTP/1.1 200"));
+        assert!(canonical.ends_with("OK"));
+        assert!(
+            seen.recv()
+                .unwrap()
+                .starts_with(&format!("GET {path}/{CLEAN} HTTP/1.1"))
+        );
+
+        let response = request(&proxy, "GET", "/slides/topic/demo/2", "");
+        assert!(response.contains("Location: /slides/topic/demo/2/\r\n"));
+        assert!(
+            seen.recv()
+                .unwrap()
+                .starts_with("GET /slides/topic/demo/2 HTTP/1.1")
+        );
+        for target in [
+            "/slides/topic/demo/2/",
+            "/slides/topic/demo/3",
+            "/slides/catalog.json",
+        ] {
+            let response = request(&proxy, "GET", target, "");
+            assert!(response.starts_with("HTTP/1.1 502"));
+            assert!(!response.to_ascii_lowercase().contains("location:"));
+            assert!(!response.contains(SECRET));
+        }
+        assert!(
+            seen.recv()
+                .unwrap()
+                .starts_with("GET /slides/topic/demo/2/ HTTP/1.1")
+        );
+        assert!(
+            seen.recv()
+                .unwrap()
+                .starts_with("GET /slides/topic/demo/3 HTTP/1.1")
+        );
+        assert!(
+            seen.recv()
+                .unwrap()
+                .starts_with("GET /slides/catalog.json HTTP/1.1")
+        );
+        assert!(
+            request(&proxy, "GET", "/slides/Group%20One/%E9%9F%B3.woff", "")
+                .starts_with("HTTP/1.1 200")
+        );
+        assert!(seen.recv().unwrap().contains(SECRET));
+        server.join().unwrap();
     }
 
     #[test]
@@ -873,7 +997,7 @@ mod tests {
             )
         });
         let file = binding(&origin);
-        let proxy = start(&origin, file.path()).unwrap();
+        let proxy = start(&origin, "/", Vec::new(), file.path()).unwrap();
         for (path, status) in [
             ("/unauthorized", 401),
             ("/forbidden", 403),
@@ -894,7 +1018,7 @@ mod tests {
         upstream.set_nonblocking(true).unwrap();
         let origin = format!("http://{}", upstream.local_addr().unwrap());
         let file = binding(&origin);
-        let proxy = start(&origin, file.path()).unwrap();
+        let proxy = start(&origin, "/", Vec::new(), file.path()).unwrap();
         let wrong = raw_request(&proxy, "GET / HTTP/1.1\r\nHost: other.test\r\n\r\n");
         assert!(wrong.starts_with("HTTP/1.1 400"));
         assert!(request(&proxy, "GET", "https://other.test/", "").starts_with("HTTP/1.1 400"));
@@ -915,7 +1039,7 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
         });
         let file = binding(&origin);
-        let proxy = start(&origin, file.path()).unwrap();
+        let proxy = start(&origin, "/", Vec::new(), file.path()).unwrap();
         let response = request(
             &proxy,
             "GET",
@@ -961,7 +1085,7 @@ mod tests {
             )
         });
         let file = binding(&origin);
-        let proxy = start(&origin, file.path()).unwrap();
+        let proxy = start(&origin, "/", Vec::new(), file.path()).unwrap();
         let response = request(&proxy, "GET", "/assets/huge", "");
         assert!(response.starts_with("HTTP/1.1 502"));
         assert!(response.contains("exceeds 64 MiB"));

@@ -58,6 +58,10 @@ mod tests {
     };
 
     fn site() -> (String, std::thread::JoinHandle<()>) {
+        site_at("/")
+    }
+
+    fn site_at(base: &'static str) -> (String, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
@@ -66,9 +70,13 @@ mod tests {
             let size = stream.read(&mut request).unwrap();
             assert!(
                 String::from_utf8_lossy(&request[..size])
-                    .starts_with("GET /native-player.json HTTP/1.1")
+                    .starts_with(&format!("GET {base}native-player.json HTTP/1.1"))
             );
-            let body = r#"{"schemaVersion":2,"protocolVersion":1,"decks":[{"id":"welcome","revision":"r1","entry":"/welcome/1","clickTotals":[0,2],"playback":{"kind":"revision-query","parameter":"revision"}}],"unsupportedDecks":[]}"#;
+            let body = if base == "/" {
+                r#"{"schemaVersion":2,"protocolVersion":1,"decks":[{"id":"welcome","revision":"r1","entry":"/welcome/1","clickTotals":[0,2],"playback":{"kind":"revision-query","parameter":"revision"}}],"unsupportedDecks":[]}"#
+            } else {
+                r#"{"schemaVersion":3,"protocolVersion":1,"basePath":"/Repo/slides/","decks":[{"id":"welcome","revision":"r1","entry":"/Repo/slides/welcome/1/","clickTotals":[0,2],"routing":{"kind":"directory-index"}}],"unsupportedDecks":[]}"#
+            };
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -97,6 +105,33 @@ mod tests {
         assert!(connect(&url, &path).unwrap_err().contains("すでにあります"));
         server.join().unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn first_run_accepts_subpath_without_trailing_slash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("os-config/local-config.json");
+        let (origin, server) = site_at("/Repo/slides/");
+        connect(&format!("{origin}/Repo/slides"), &path).unwrap();
+        server.join().unwrap();
+
+        let loaded = crate::config::load(&path).unwrap();
+        assert_eq!(loaded.config.schema_version, Some(2));
+        assert_eq!(
+            loaded.config.viewer_origin.as_deref(),
+            Some(origin.as_str())
+        );
+        assert_eq!(loaded.viewer_base_path(), "/Repo/slides/");
+        assert_eq!(loaded.player_schema_version(), 3);
+        assert_eq!(
+            loaded.viewer_decks()[0].routing,
+            Some(slive_core::DeckRouting::DirectoryIndex)
+        );
+        let prefs = preferences::load(&path).unwrap();
+        assert_eq!(
+            preferences::view(&path, &prefs).unwrap().url,
+            format!("{origin}/Repo/slides/")
+        );
     }
 
     #[test]

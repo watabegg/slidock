@@ -64,7 +64,7 @@ impl SidecarNotes {
         Ok(Self { directory })
     }
 
-    /// Reads a note by its full canonical slide URL.
+    /// Reads a note by its canonical remote site and slide key.
     pub fn read(
         &self,
         slide_url: &str,
@@ -214,6 +214,18 @@ impl SidecarNotes {
     }
 }
 
+/// Build a note key from a validated upstream origin, base and deck/page pair.
+pub fn remote_note_key(origin: &str, base_path: &str, deck_id: &str, page: usize) -> String {
+    if base_path == "/" {
+        format!("{origin}/{deck_id}/{page}")
+    } else {
+        format!(
+            "site-v1:{}",
+            serde_json::json!([origin, base_path, deck_id, page])
+        )
+    }
+}
+
 fn validate_slide_url(slide_url: &str) -> Result<(), String> {
     if slide_url.trim().is_empty() {
         return Err("slide URL must be a full canonical URL".into());
@@ -340,6 +352,29 @@ mod tests {
                 format!("note-{index}")
             );
         }
+    }
+
+    #[test]
+    fn site_base_is_a_distinct_part_of_the_note_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let notes = store(directory.path());
+        let upstream = "https://slides.example.test:8443";
+        let root = remote_note_key(upstream, "/", "a/b/c", 1);
+        let nested = remote_note_key(upstream, "/a/", "b/c", 1);
+        let deeper = remote_note_key(upstream, "/a/b/", "c", 1);
+        assert_eq!(root, "https://slides.example.test:8443/a/b/c/1");
+        assert_eq!(
+            nested,
+            r#"site-v1:["https://slides.example.test:8443","/a/","b/c",1]"#
+        );
+        notes.save(&root, "first", "0", "root note").unwrap();
+        assert_eq!(notes.read(&nested, "first").unwrap().text, "");
+        notes.save(&nested, "first", "0", "nested note").unwrap();
+        assert_eq!(notes.read(&deeper, "first").unwrap().text, "");
+        let note = notes.read(&nested, "rebuilt").unwrap();
+        assert_eq!(note.text, "nested note");
+        assert!(note.source_changed);
+        assert_eq!(notes.read(&root, "first").unwrap().text, "root note");
     }
 
     #[test]

@@ -79,6 +79,8 @@ mod tests {
         };
         let config = LocalConfig {
             schema_version: Some(1),
+            viewer_base_path: None,
+            player_schema_version: None,
             decks: Vec::new(),
             notes: [("deck".into(), map.clone())].into(),
             approved_source_root: dir.path().into(),

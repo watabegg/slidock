@@ -16,7 +16,12 @@ fn read_catalog(reader: impl Read) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "invalid catalog encoding".into())
 }
 
-pub fn load(origin: &str, config_path: &Path, cursor: Option<&str>) -> Result<String, String> {
+pub fn load(
+    origin: &str,
+    base_path: &str,
+    config_path: &Path,
+    cursor: Option<&str>,
+) -> Result<String, String> {
     if cursor.is_some_and(|value| value.len() > 4096) {
         return Err("invalid catalog cursor".into());
     }
@@ -37,7 +42,7 @@ pub fn load(origin: &str, config_path: &Path, cursor: Option<&str>) -> Result<St
     // The host chooses this origin. Authenticated connections already use its
     // origin-bound proxy, so neither credentials nor arbitrary URLs cross IPC.
     let mut url = reqwest::Url::parse(origin).map_err(|_| "invalid catalog origin")?;
-    url.set_path("/catalog.json");
+    url.set_path(&format!("{base_path}catalog.json"));
     url.set_query(None);
     if let Some(cursor) = cursor {
         url.query_pairs_mut().append_pair("cursor", cursor);
@@ -73,13 +78,13 @@ mod tests {
             let mut buf = [0; 4096];
             let size = stream.read(&mut buf).unwrap();
             let request = String::from_utf8_lossy(&buf[..size]);
-            assert!(request.starts_with("GET /catalog.json?cursor=a%26b HTTP/1.1"));
+            assert!(request.starts_with("GET /slides/catalog.json?cursor=a%26b HTTP/1.1"));
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
                 .unwrap();
         });
         assert_eq!(
-            load(&origin, Path::new("unused"), Some("a&b")).unwrap(),
+            load(&origin, "/slides/", Path::new("unused"), Some("a&b")).unwrap(),
             "{}"
         );
         server.join().unwrap();
