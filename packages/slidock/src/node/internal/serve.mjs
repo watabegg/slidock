@@ -3,6 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { normalizeBasePath, stripBasePath } from './base-path.mjs';
+import { staticRoutes } from './static-entries.mjs';
 
 const DEFAULT_DECK_IDS = ['aaa/aaa1', 'aaa/aaa2', 'bbb/bbb1', 'bbb/bbb2'];
 const MIME_TYPES = new Map([
@@ -52,19 +53,20 @@ function validDeckId(id) {
   );
 }
 
-function readDeckIds(root) {
+function readManifest(root) {
   const manifestPath = resolve(root, 'manifest.json');
-  if (!existsSync(manifestPath)) return new Set(DEFAULT_DECK_IDS);
-  const ids = new Set();
+  if (!existsSync(manifestPath)) return null;
   try {
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-    if (Array.isArray(manifest.decks)) {
-      for (const deck of manifest.decks) if (validDeckId(deck?.id)) ids.add(deck.id);
-    }
+    return JSON.parse(readFileSync(manifestPath, 'utf8'));
   } catch (error) {
     throw new Error(`invalid manifest.json: ${error.message}`);
   }
-  return ids;
+}
+
+function readDeckIds(manifest) {
+  if (!manifest) return new Set(DEFAULT_DECK_IDS);
+  const decks = Array.isArray(manifest.decks) ? manifest.decks : [];
+  return new Set(decks.filter((deck) => validDeckId(deck?.id)).map((deck) => deck.id));
 }
 
 function parsePath(rawUrl) {
@@ -101,10 +103,11 @@ function resolveFile(root, segments) {
   let candidate = resolve(root, ...segments);
   if (!isInside(root, candidate)) return null;
   try {
-    if (statSync(candidate).isDirectory()) candidate = resolve(candidate, 'index.html');
+    const directory = statSync(candidate).isDirectory();
+    if (directory) candidate = resolve(candidate, 'index.html');
     const realPath = realpathSync(candidate);
     if (!isInside(root, realPath) || !statSync(realPath).isFile()) return null;
-    return realPath;
+    return { filePath: realPath, directory };
   } catch {
     return null;
   }
@@ -135,25 +138,29 @@ function cacheControlFor(filePath) {
   return 'public, max-age=0, must-revalidate';
 }
 
-function sendNotFound(response) {
+function sendNotFound(response, request, notFound) {
   response.writeHead(404, {
-    'content-type': 'text/plain; charset=utf-8',
+    'content-type': notFound ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
     'cache-control': 'no-store',
   });
-  response.end('Not Found\n');
+  response.end(request.method === 'HEAD' ? undefined : (notFound ?? 'Not Found\n'));
 }
 
 export function readSiteBasePath(siteRoot) {
-  const manifestPath = resolve(siteRoot, 'manifest.json');
-  if (!existsSync(manifestPath)) return '/';
-  return normalizeBasePath(JSON.parse(readFileSync(manifestPath, 'utf8')).basePath);
+  return normalizeBasePath(readManifest(siteRoot)?.basePath);
 }
 
 export function createServer(siteRoot, options = {}) {
   if (!isAbsolute(siteRoot)) throw new Error('site root must be an absolute path');
   const root = realpathSync(resolve(siteRoot));
-  const deckIds = readDeckIds(root);
-  const basePath = normalizeBasePath(options.basePath ?? readSiteBasePath(root));
+  const manifest = readManifest(root);
+  const usesStaticRoutes =
+    manifest?.staticRoutes?.kind === staticRoutes.kind &&
+    manifest.staticRoutes.version === staticRoutes.version;
+  const deckIds = usesStaticRoutes ? null : readDeckIds(manifest);
+  const basePath = normalizeBasePath(options.basePath ?? manifest?.basePath);
+  const notFoundFile = usesStaticRoutes && resolveFile(root, ['404.html']);
+  const notFound = notFoundFile ? readFileSync(notFoundFile.filePath, 'utf8') : undefined;
 
   return createHttpServer((request, response) => {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -166,23 +173,32 @@ export function createServer(siteRoot, options = {}) {
     const queryIndex = (request.url || '').indexOf('?');
     const query = queryIndex < 0 ? '' : request.url.slice(queryIndex);
     if (basePath !== '/' && rawPath === basePath.slice(0, -1)) {
-      response.writeHead(308, { location: `${basePath}${query}`, 'cache-control': 'no-store' });
+      response.writeHead(usesStaticRoutes ? 301 : 308, {
+        location: `${basePath}${query}`,
+        'cache-control': 'no-store',
+      });
       response.end();
       return;
     }
     const localPath = stripBasePath(rawPath, basePath);
     const segments = localPath === null ? null : parsePath(localPath);
     if (!segments) {
-      sendNotFound(response);
+      sendNotFound(response, request, notFound);
       return;
     }
 
-    const filePath = resolveFile(root, segments) ?? routeEntry(root, segments, deckIds);
-    if (!filePath) {
-      sendNotFound(response);
+    const file = resolveFile(root, segments) ?? (deckIds && routeEntry(root, segments, deckIds));
+    if (!file || (usesStaticRoutes && !file.directory && localPath.endsWith('/'))) {
+      sendNotFound(response, request, notFound);
+      return;
+    }
+    if (usesStaticRoutes && file.directory && !rawPath.endsWith('/')) {
+      response.writeHead(301, { location: `${rawPath}/${query}`, 'cache-control': 'no-store' });
+      response.end();
       return;
     }
 
+    const { filePath } = file;
     try {
       const info = statSync(filePath);
       response.writeHead(200, {
@@ -196,7 +212,7 @@ export function createServer(siteRoot, options = {}) {
       if (request.method === 'HEAD') response.end();
       else createReadStream(filePath).pipe(response);
     } catch {
-      sendNotFound(response);
+      sendNotFound(response, request, notFound);
     }
   });
 }

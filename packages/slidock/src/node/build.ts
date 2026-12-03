@@ -4,7 +4,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Catalog, PlayerDocument } from '@slidock/protocol/contracts';
-import { validateCatalog } from '@slidock/protocol/contracts';
+import { validateCatalog, validatePlayerDocument } from '@slidock/protocol/contracts';
 import { normalizeHubConfig, HubBuildError, type HubBuildOptions } from './config.js';
 import { withBuildWorkspace, promoteBuild } from './artifacts.js';
 import { prepareBuildThumbnails } from './thumbnail.js';
@@ -186,6 +186,8 @@ export async function buildHub(options: HubBuildOptions): Promise<BuildResult> {
       const native = JSON.parse(
         await readFile(join(site, 'native-player.json'), 'utf8'),
       ) as PlayerDocument;
+      if (config.nativePlayback === 'static' && native.decks.length)
+        validatePlayerDocument(native, { expectedBasePath: config.basePath });
       const receiptFile = join(workDir, 'receipt.json');
       await writeFile(receiptFile, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
       const diagnostics = await readDiagnostics(workDir);

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
+import { checkStaticRouteSetup } from '@slidock/slidev-adapter/static-runtime';
 import { compileContract, stableJson } from './profile-contract.mjs';
 
 async function contentRevision(root) {
@@ -27,6 +28,7 @@ export async function probeProfile(job) {
     { entry: job.deck.entry, theme: job.profile.theme, withoutNotes: true, routerMode: 'history' },
     'build',
   );
+  if (job.nativePlayback === 'static') checkStaticRouteSetup(options.roots, job.deck.id);
   if (options.addonRoots?.length)
     throw new Error(`Deck ${job.deck.id}: addons are unsupported in the multi-profile PoC`);
   const rootPaths = new Set([options.userRoot]);

@@ -8,6 +8,8 @@ import {
   patchSlidevHtmlEntry,
   patchSlidevImageFrontmatter,
   patchStaticRuntimeModule,
+  patchStaticSources,
+  staticEntryFeatures,
   rewriteSlidevImports,
   stripPrivateSlideData,
 } from '@slidock/slidev-adapter/static-runtime';
@@ -195,5 +197,41 @@ test('relative image properties resolve without changing other frontmatter value
         [],
       ),
     /frontmatter data signature changed: changed.frontmatter/,
+  );
+});
+
+for (const dependencyRoot of dependencyRoots) {
+  test(`directory-index patches compose with upstream runtime for ${dependencyRoot}`, async () => {
+    const { clientRoot, clientVersion } = await resolveRuntime(dependencyRoot);
+    const pathFile = clientVersion === '52.15.2' ? 'logic/slides.ts' : 'logic/slidePath.ts';
+    for (const [file, signature, count] of [
+      [pathFile, /window\.__slidockStaticEntry \? '\/' : ''/g, 1],
+      ['composables/useNav.ts', /hash: window\.__slidockStaticEntry/g, 3],
+      ['logic/route.ts', /hash: window\.__slidockStaticEntry/g, 1],
+      ['setup/root.ts', /hash: window\.__slidockStaticEntry/g, 1],
+      ['setup/main.ts', /installStaticRouter\(router\)\s+app\.use\(router\)/g, 1],
+    ]) {
+      const code = await readFile(join(clientRoot, file), 'utf8');
+      const id = join(clientRoot, file).replaceAll('/', '\\');
+      const source = patchStaticSources(code, id, clientRoot.replaceAll('/', '\\'), clientVersion);
+      const patched = patchStaticRuntimeModule({ code: source, id, clientRoot }) ?? source;
+      assert.equal([...patched.matchAll(signature)].length, count, file);
+      assert.throws(
+        () => patchStaticSources('', id, clientRoot, clientVersion),
+        /signature changed/,
+      );
+      if (file === 'setup/root.ts') assert(patched.includes('${__labDeckId} - shared'));
+    }
+  });
+}
+
+test('static features use exact Slidev define strings', () => {
+  assert.deepEqual(
+    staticEntryFeatures({
+      __SLIDEV_FEATURE_PRESENTER__: 'false',
+      __SLIDEV_FEATURE_PRINT__: 'true',
+      __SLIDEV_FEATURE_BROWSER_EXPORTER__: true,
+    }),
+    { presenter: false, print: true, browserExporter: false },
   );
 });

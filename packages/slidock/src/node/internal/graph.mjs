@@ -26,16 +26,29 @@ import {
   resolveRuntime,
 } from '@slidock/slidev-adapter/runtime';
 import { nativePlayerManifest } from '@slidock/slidev-adapter/native-manifest';
-import { makeNativeUnsupportedForSubpath } from './native-base-path.mjs';
 import {
+  deckEntry,
+  nativePlayerDocument,
+  publicRouting,
+  staticFavicon,
+  staticNotFound,
+  validateStaticDeckId,
+  writeStaticEntries,
+} from './static-entries.mjs';
+import {
+  checkStaticRouteSetup,
   patchNavControls,
   patchSlidevHtmlEntry,
   patchSlidevImageImports,
+  patchStaticSources,
   patchStaticRuntimeModule,
   rewriteSlidevImports,
+  staticEntryFeatures,
+  staticEntryPaths,
+  staticRouterSource,
   stripPrivateSlideData,
 } from '@slidock/slidev-adapter/static-runtime';
-export async function buildGraph(job) {
+export async function buildGraph(job, buildProfiles) {
   const groupJob = job.group || null;
   const sourceRoot = normalizeModulePath(resolve(job.sourceRoot));
   const workDir = normalizeModulePath(resolve(job.workDir));
@@ -44,6 +57,7 @@ export async function buildGraph(job) {
     resolve(job.frontendEntry ?? join(frontendRoot, 'home.ts')),
   );
   const basePath = normalizeBasePath(job.basePath);
+  const isStatic = job.nativePlayback === 'static';
   const frontendModules = new Set([frontendEntry, frontendEntryId, frontendEntryResolvedId]);
   const theme = normalizeModulePath(resolve(groupJob?.profile.theme || job.theme));
   const dependencyRoot = resolve(groupJob?.profile.dependencyRoot || job.dependencyRoot);
@@ -81,11 +95,25 @@ export async function buildGraph(job) {
     );
     if (groupJob && stableJson(compileContract(options)) !== stableJson(groupJob.compile))
       throw new Error(`Deck ${id} no longer matches its probed compile/setup compatibility group`);
+    const context = isStatic
+      ? {
+          version: 1,
+          basePath,
+          deckId: id,
+          pageCount: options.data.slides.length,
+          features: staticEntryFeatures(options.utils.define),
+        }
+      : undefined;
+    if (isStatic) {
+      validateStaticDeckId(id);
+      checkStaticRouteSetup(options.roots, id);
+    }
     const frontmatter = publicFrontmatter(options.data.headmatter);
     for (const slide of options.data.slides) stripPrivateSlideData(slide);
-    // Upstream persists generated import-glob modules below userRoot. Keep
-    // Keep generated loader modules in this job's work directory, away from sources.
-    options.userRoot = normalizeModulePath(join(artifactRoot, 'cache', id));
+    // Slidev writes generated import-glob modules below userRoot. Keep them in the build workspace.
+    options.userRoot = normalizeModulePath(
+      join(artifactRoot, 'cache', isStatic ? String(decks.length) : id),
+    );
     await mkdir(options.userRoot, { recursive: true });
     const plugins = (await ViteSlidevPlugin(options)).flat(Infinity).filter(Boolean);
     const sourceIds = new Set(
@@ -97,6 +125,8 @@ export async function buildGraph(job) {
     );
     decks.push({
       id,
+      context,
+      cover: sourceDeck.cover,
       categoryPath,
       title: sourceDeck.title,
       order: sourceDeck.order ?? 0,
@@ -108,6 +138,18 @@ export async function buildGraph(job) {
     });
   }
   const base = decks[0];
+  if (
+    isStatic &&
+    !groupJob &&
+    decks.some((deck) => stableJson(deck.context.features) !== stableJson(base.context.features))
+  ) {
+    // A shared Slidev runtime has one set of compile-time feature switches.
+    return buildProfiles({
+      ...job,
+      profiles: { default: { dependencyRoot, theme } },
+      decks: discovered.map((deck) => ({ ...deck, profile: 'default' })),
+    });
+  }
   const common = base.plugins
     .filter((plugin) => !scopedNames.has(plugin.name))
     .map((plugin) => {
@@ -134,15 +176,34 @@ export async function buildGraph(job) {
     decks.map((deck) => [deck.id, deck.plugins.find((p) => p.name === 'slidev:loader')]),
   );
   const deckImports = (name) =>
-    `{${decks.map((deck) => `${JSON.stringify(deck.id)}: () => import(${JSON.stringify(`${deck.prefix}/${name}`)})`).join(',')}}`;
+    `{${decks
+      .map((deck) => {
+        const key = JSON.stringify(deck.id);
+        return `${isStatic ? `[${key}]` : key}: () => import(${JSON.stringify(`${deck.prefix}/${name}`)})`;
+      })
+      .join(',')}}`;
   const activeImports = (name) =>
     `const loaders = ${deckImports(name)};\nconst value = await loaders[deckId]();\n`;
   const selectionCode = `
 export const deckIds = ${JSON.stringify(ids)};
 export const siteBase = ${JSON.stringify(basePath)};
+${
+  isStatic
+    ? `
+import { isSlidockStaticEntry } from ${JSON.stringify(normalizeModulePath(fileURLToPath(import.meta.resolve('@slidock/protocol/contracts'))))};
+export const staticEntry = window.__slidockStaticEntry;
+if (staticEntry !== undefined && (!isSlidockStaticEntry(staticEntry) ||
+    staticEntry.basePath !== siteBase || !deckIds.includes(staticEntry.deckId))) {
+  throw new Error('Invalid Slidock static entry');
+}
+export const deckId = staticEntry?.deckId;
+`
+    : `
 const mountedPathname = location.pathname.startsWith(siteBase) ? '/' + location.pathname.slice(siteBase.length) : location.pathname;
 const pathname = mountedPathname.split('/').map(segment => decodeURIComponent(segment)).join('/');
 export const deckId = [...deckIds].sort((a, b) => b.length - a.length).find(id => pathname.startsWith('/' + id + '/'));
+`
+}
 export const deckBase = deckId ? siteBase + deckId.split('/').map(encodeURIComponent).join('/') + '/' : siteBase;
 `;
   const adapter = {
@@ -163,6 +224,7 @@ export const deckBase = deckId ? siteBase + deckId.split('/').map(encodeURICompo
     },
     async load(id) {
       if (id === '/@lab/selection') return selectionCode;
+      if (id === '/@lab/static-router') return staticRouterSource;
       if (id === '/@lab/entry')
         return `
 import { deckIds, deckId } from '/@lab/selection';
@@ -196,7 +258,7 @@ else {`
           ? `export const slides = globalThis.__slidevLabData.slides;`
           : `import { deckId } from '/@lab/selection';\n${activeImports('slides')}export const slides = value.slides;`;
       if (id === '/@slidev/title-renderer')
-        return `import { defineAsyncComponent } from 'vue';\nimport { deckId } from '/@lab/selection';\nconst loaders = {${decks.map((deck) => `${JSON.stringify(deck.id)}: () => import(${JSON.stringify(`${deck.prefix}/title-renderer.md`)})`).join(',')}};\nexport default defineAsyncComponent(loaders[deckId]);`;
+        return `import { defineAsyncComponent } from 'vue';\nimport { deckId } from '/@lab/selection';\nconst loaders = ${deckImports('title-renderer.md')};\nexport default defineAsyncComponent(loaders[deckId]);`;
       const deck = namespacedOwner(id) || sourceOwner(id);
       if (deck) {
         const original = id.startsWith(deck.prefix) ? id.replace(deck.prefix, '/@slidev') : id;
@@ -223,9 +285,14 @@ else {`
       order: 'pre',
       handler(code, id) {
         const clientRoot = base.options.clientRoot;
+        const staticPatched = isStatic
+          ? patchStaticSources(code, id, clientRoot, clientVersion)
+          : undefined;
+        code = staticPatched ?? code;
         return (
           patchNavControls({ code, id, clientRoot, clientVersion, homeLink }) ??
-          patchStaticRuntimeModule({ code, id, clientRoot })
+          patchStaticRuntimeModule({ code, id, clientRoot }) ??
+          staticPatched
         );
       },
     },
@@ -274,21 +341,19 @@ else {`
   };
   await mkdir(outDir, { recursive: true });
   let html = patchSlidevHtmlEntry(base.options.utils.indexHtml);
-  const favicon = await readFile(fileURLToPath(import.meta.resolve('@slidock/slidock/icon.svg')));
   html = html.replace(/<link\b[^>]*\brel=["'](?:shortcut\s+)?icon["'][^>]*>/gi, '');
-  html = html.replace(
-    '<head>',
-    `<head><link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,${favicon.toString('base64')}">`,
-  );
-  const nativeBridge = await readFile(
-    fileURLToPath(import.meta.resolve('@slidock/protocol/bridge')),
-    'utf8',
-  );
-  // Execute before module/theme listeners, but leave ordinary Web navigation intact.
-  const playerHtml = html.replace(
-    '<head>',
-    `<head><script>if(window.parent!==window && new URLSearchParams(location.search).get('nativeProtocol')==='1'){${nativeBridge}}</script>`,
-  );
+  if (!isStatic) {
+    const favicon = await readFile(fileURLToPath(import.meta.resolve('@slidock/slidock/icon.svg')));
+    const nativeBridge = await readFile(
+      fileURLToPath(import.meta.resolve('@slidock/protocol/bridge')),
+      'utf8',
+    );
+    // Execute before module/theme listeners, but leave ordinary Web navigation intact.
+    html = html.replace(
+      '<head>',
+      `<head><script>if(window.parent!==window && new URLSearchParams(location.search).get('nativeProtocol')==='1'){${nativeBridge}}</script><link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,${favicon.toString('base64')}">`,
+    );
+  }
   const frontendEntryPlugin = createFrontendEntryPlugin(() => ({ frontendEntry, frontendRoot }));
   let vueEntry;
   try {
@@ -299,7 +364,7 @@ else {`
   const viteRoot = join(workDir, 'vite-root');
   await mkdir(workDir, { recursive: true });
   await mkdir(viteRoot, { recursive: true });
-  await writeFile(join(viteRoot, 'index.html'), playerHtml);
+  await writeFile(join(viteRoot, 'index.html'), html);
   await build({
     configFile: false,
     root: viteRoot,
@@ -352,7 +417,7 @@ else {`
       profile: groupJob?.assignments[deck.id] || 'default',
       title: deck.title ?? deck.options.data.config.title,
       sourcePath: normalizeModulePath(relative(sourceRoot, deck.options.entry)),
-      entry: withBasePath(basePath, `/${encodeDeckPath(deck.id)}/1`),
+      entry: deckEntry(basePath, deck.id, job.nativePlayback),
       pages: deck.options.data.slides.length,
       assets: deckAssets.get(deck.id),
       revision: createHash('sha256')
@@ -373,7 +438,7 @@ else {`
         height: 675,
       },
     })),
-    ...(basePath === '/' ? {} : { basePath }),
+    ...publicRouting(job.nativePlayback, basePath),
   };
   if (!groupJob) {
     for (const deck of manifest.decks) {
@@ -417,10 +482,10 @@ else {`
   await writeFile(
     join(outDir, 'native-player.json'),
     JSON.stringify(
-      makeNativeUnsupportedForSubpath(
-        await nativePlayerManifest(manifest.decks, sourceRoot, parseSync),
-        manifest.decks,
+      nativePlayerDocument(
+        job.nativePlayback,
         basePath,
+        await nativePlayerManifest(manifest.decks, sourceRoot, parseSync),
       ),
       null,
       2,
@@ -428,12 +493,32 @@ else {`
   );
   await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   await writeFile(join(outDir, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n');
+  const compiledHtml = await readFile(join(outDir, 'index.html'), 'utf8');
   const homeHtml = injectSlideNavigationConfig(
-    injectSiteBase(await readFile(join(outDir, 'index.html'), 'utf8'), basePath),
+    injectSiteBase(isStatic ? staticFavicon(compiledHtml, basePath) : compiledHtml, basePath),
     job.navigation,
   );
   await writeFile(join(outDir, 'index.html'), homeHtml);
-  await writeFile(join(outDir, '404.html'), homeHtml);
+  await writeFile(join(outDir, '404.html'), isStatic ? staticNotFound(basePath) : homeHtml);
+  if (isStatic && groupJob) {
+    await writeFile(
+      join(artifactRoot, 'static-contexts.json'),
+      JSON.stringify(decks.map((deck) => deck.context)),
+    );
+  } else if (isStatic) {
+    await writeStaticEntries({
+      site: outDir,
+      entries: decks.map(({ context, cover }) => ({ context, cover, html: homeHtml })),
+      basePath,
+      thumbnails: job.thumbnails,
+    });
+    for (const [index, deck] of manifest.decks.entries()) {
+      const paths = staticEntryPaths(decks[index].context);
+      deck.assets.push(...paths);
+      for (const path of paths) ownedAssets.add(path);
+      deck.assets.sort();
+    }
+  }
   if (!groupJob && job.home !== undefined) {
     await writeFile(join(outDir, 'index.html'), injectHomeConfig(homeHtml, job.home));
   }

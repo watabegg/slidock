@@ -8,7 +8,7 @@ const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 // oxlint-disable-next-line no-control-regex -- Reject control characters at the URL/path boundary.
 const reserved = /[\u0000-\u001f\u007f\\:?#[\]@!$&'()*+,;=%]/u;
 
-export const encodeDeckPath = (id) => id.split('/').map(encodeURIComponent).join('/');
+export { encodeDeckPath } from '@slidock/protocol/contracts';
 
 /** Discover independent Markdown entries without traversing generated assets.
  * @param {string} fixturesRoot

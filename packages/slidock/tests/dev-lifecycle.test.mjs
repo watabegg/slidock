@@ -44,6 +44,7 @@ test(
     });
 
     const server = await devHub({
+      basePath: '/slides/',
       sourceRoot,
       outDir: join(root, 'dist'),
       dependencyRoot: repository,
@@ -55,18 +56,24 @@ test(
     });
     try {
       const deadline = Date.now() + 30_000;
-      let ids;
+      let decks;
       while (Date.now() < deadline) {
         const response = await fetch(new URL('catalog.json', server.url), {
           signal: AbortSignal.timeout(5000),
         });
         assert.equal(response.status, 200);
-        ids = (await response.json()).decks.map(({ id }) => id);
-        if (ids.includes('third')) break;
+        decks = (await response.json()).decks;
+        if (decks.some(({ id }) => id === 'third')) break;
         await delay(100);
       }
       assert.equal(createdDuringScan, true, 'the initial watcher scan must exercise the race');
-      assert.deepEqual(ids, ['third', 'welcome']);
+      assert.deepEqual(
+        decks.map(({ id, entry }) => [id, entry]),
+        [
+          ['third', '/slides/third/1/'],
+          ['welcome', '/slides/welcome/1/'],
+        ],
+      );
     } finally {
       await server.close();
     }
