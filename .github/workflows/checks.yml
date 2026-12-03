@@ -231,8 +231,7 @@ jobs:
           path: |
             artifacts/static-subpath/**/*.json
             artifacts/static-subpath/**/*.png
-            !artifacts/static-subpath/**/site/**
-            !artifacts/static-subpath/**/www/**
+            artifacts/static-subpath/53.0.0-slides/site/**
             !artifacts/static-subpath/**/*.receipt.json
   rust-core:
     env:
