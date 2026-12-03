@@ -133,11 +133,13 @@ async function buildGraphInternal(job, buildProfiles, temporaryRoots) {
       join(artifactRoot, 'cache', isStatic ? String(decks.length) : id),
       viteRoot,
     );
-    if (decks.length && paths.viteRoot !== viteRoot)
+    const relocated = normalizeModulePath(paths.viteRoot) !== normalizeModulePath(viteRoot);
+    if (decks.length && relocated)
       throw new Error(
         'Slidev import.meta.glob requires all decks in a shared build on the same drive',
       );
-    if (paths.viteRoot !== normalizeModulePath(viteRoot)) temporaryRoots.add(paths.viteRoot);
+    // Only roots moved below the deck are temporary; never the build workspace itself.
+    if (relocated) temporaryRoots.add(paths.viteRoot);
     options.userRoot = paths.userRoot;
     viteRoot = paths.viteRoot;
     await mkdir(options.userRoot, { recursive: true });
