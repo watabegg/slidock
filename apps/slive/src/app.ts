@@ -752,11 +752,13 @@ async function mountApp(): Promise<void> {
       .catch(() => false);
   }
   const viewerOrigin = initial.viewerOrigin;
+  const basePath = initial.viewerBasePath;
   registry = initial.decks;
   notesMode = initial.notesMode;
   const frame = el<HTMLIFrameElement>('deck')!;
   frames = new window.NativeFrameController(frame, {
     origin: viewerOrigin,
+    basePath,
     decks: registry,
     onEscape: exitFullscreen,
     onInput: (kind) => {
@@ -821,6 +823,7 @@ async function mountApp(): Promise<void> {
     if (nextFrame)
       nextFrames = new window.NativeFrameController(nextFrame, {
         origin: viewerOrigin,
+        basePath,
         decks: registry,
         onRendered: (report) => {
           if (
@@ -847,6 +850,7 @@ async function mountApp(): Promise<void> {
     });
     library = mountLibrary({
       origin: viewerOrigin,
+      basePath,
       decks: registry,
       render: renderLibrary,
       titlesChanged: draw,

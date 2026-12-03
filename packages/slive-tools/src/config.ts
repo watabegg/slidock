@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import type { NativeDeck } from '@slidock/protocol/contracts';
+import type {
+  NativeDeck,
+  ValidatedNativeDeck,
+  ValidatedPlayerDocument,
+} from '@slidock/protocol/contracts';
 
 export type StageToolsErrorCode =
   | 'INVALID_INPUT'
@@ -29,22 +33,28 @@ export type StageDeckNotes = {
   slots: StageNoteSlot[];
 };
 
-export type LocalStageConfig = {
-  schemaVersion: 1;
-  decks: NativeDeck[];
+type LocalStagePaths = {
   notes: Record<string, StageDeckNotes>;
   approvedSourceRoot: string;
   siteRoot: string;
 };
 
+type StageConfigV2 = {
+  schemaVersion: 2;
+  viewerBasePath: string;
+  playerSchemaVersion: ValidatedPlayerDocument['schemaVersion'];
+  decks: ValidatedNativeDeck[];
+};
+
+export type LocalStageConfig = LocalStagePaths &
+  ({ schemaVersion: 1; decks: NativeDeck[] } | StageConfigV2);
+
 export type RemoteStageConfig = {
-  schemaVersion: 1;
-  decks: NativeDeck[];
   notes: Record<string, never>;
   approvedSourceRoot: string;
   viewerOrigin: string;
   authHeadersFile?: string;
-};
+} & StageConfigV2;
 
 export type StageConfig = LocalStageConfig | RemoteStageConfig;
 

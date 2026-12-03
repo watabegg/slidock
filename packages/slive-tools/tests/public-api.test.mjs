@@ -136,6 +136,124 @@ test('explicit receipt paths are honored and receipt sourceRoot never grants acc
   });
 });
 
+test('prepare copies a static site and rejects missing numeric pages before replacing its config', async () => {
+  await withTempDir(async (directory) => {
+    const input = await createLocalInput(directory);
+    const { site, source, configPath } = input;
+    const id = 'course/topic-1';
+    const entry = `/slides/${id}/1/`;
+    const manifest = {
+      schemaVersion: 1,
+      basePath: '/slides/',
+      staticRoutes: { kind: 'directory-index', version: 1 },
+      decks: [{ id, entry, revision, pages: 2 }],
+    };
+    const nativeDeck = {
+      id,
+      entry,
+      revision,
+      clickTotals: [0, 0],
+      routing: { kind: 'directory-index' },
+    };
+    await writeFile(path.join(site, 'manifest.json'), JSON.stringify(manifest));
+    await writeFile(
+      path.join(site, 'native-player.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        protocolVersion: 1,
+        basePath: '/slides/',
+        decks: [nativeDeck],
+        unsupportedDecks: [],
+      }),
+    );
+    for (const page of [1, 2]) {
+      await mkdir(path.join(site, id, String(page)), { recursive: true });
+      await writeFile(path.join(site, id, String(page), 'index.html'), `<main>Page ${page}</main>`);
+    }
+    const result = await prepareStage(input);
+    assert.deepEqual(result.config.decks, [nativeDeck]);
+    assert.equal(result.config.schemaVersion, 2);
+    assert.equal(result.config.viewerBasePath, '/slides/');
+    assert.equal(result.config.playerSchemaVersion, 3);
+    assert.equal(result.config.notes[id].source, await realpath(source));
+    assert.equal(result.config.notes[id].slots.length, 2);
+    assert.equal(
+      await readFile(path.join(result.siteRoot, id, '2/index.html'), 'utf8'),
+      '<main>Page 2</main>',
+    );
+
+    const previousConfig = await readFile(configPath, 'utf8');
+    const missing = path.join(site, id, '2/index.html');
+    await rm(missing);
+    await assert.rejects(
+      prepareStage(input),
+      /missing physical index.html for course\/topic-1\/2\//,
+    );
+    assert.equal(await readFile(configPath, 'utf8'), previousConfig);
+    assert.equal(
+      await readFile(path.join(result.siteRoot, id, '2/index.html'), 'utf8'),
+      '<main>Page 2</main>',
+    );
+
+    await symlink(path.join(site, id, '1/index.html'), missing);
+    await assert.rejects(
+      prepareStage(input),
+      /missing physical index.html for course\/topic-1\/2\//,
+    );
+    assert.deepEqual(await readdir(path.join(path.dirname(configPath), 'versions')), [
+      path.basename(path.dirname(result.siteRoot)),
+    ]);
+  });
+});
+
+test('connect applies the shared URL corpus before fetching and persists canonical sites', async (t) => {
+  const { vectors } = JSON.parse(
+    await readFile(new URL('../../protocol/tests/fixtures/subpath.json', import.meta.url), 'utf8'),
+  );
+  for (const { id, input, expected } of vectors) {
+    await t.test(id, () =>
+      withTempDir(async (directory) => {
+        const configPath = path.join(directory, 'config.json');
+        let count = 0;
+        const options = {
+          origin: input,
+          configPath,
+          fetchImpl: async (url, init) => {
+            count++;
+            assert.ok(expected, 'invalid URL must be rejected before fetching');
+            assert.equal(url, `${expected.siteUrl}native-player.json`);
+            assert.equal(init.redirect, 'manual');
+            return Response.json({
+              schemaVersion: 3,
+              protocolVersion: 1,
+              basePath: expected.basePath,
+              decks: [
+                {
+                  ...remoteDeck,
+                  entry: `${expected.basePath}${remoteDeck.id}/1/`,
+                  routing: { kind: 'directory-index' },
+                },
+              ],
+              unsupportedDecks: [],
+            });
+          },
+        };
+        if (expected === null) {
+          await assert.rejects(connectStage(options), { code: 'CONNECT_FAILED' });
+          assert.equal(count, 0);
+        } else {
+          const { config } = await connectStage(options);
+          assert.equal(count, 1);
+          assert.equal(config.viewerOrigin, expected.origin);
+          assert.equal(config.viewerBasePath, expected.basePath);
+          assert.equal(config.playerSchemaVersion, 3);
+          assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), config);
+        }
+      }),
+    );
+  }
+});
+
 test('source symlinks resolving outside the approved root fail before publication', async () => {
   await withTempDir(async (directory) => {
     const outside = path.join(directory, 'outside', 'slides.md');
@@ -257,7 +375,7 @@ test('a manifest rebuild during copy fails closed and preserves the previous ver
   });
 });
 
-test('connect writes schema v1 mode 0600 and a failed fetch leaves the config unchanged', async () => {
+test('connect writes schema 2 mode 0600 for a v1 site and keeps it after a failed fetch', async () => {
   await withTempDir(async (directory) => {
     const configPath = path.join(directory, 'config', 'local-config.json');
     const response = {
@@ -279,8 +397,10 @@ test('connect writes schema v1 mode 0600 and a failed fetch leaves the config un
       },
     });
     assert.deepEqual(connected.config, {
-      schemaVersion: 1,
-      decks: [remoteDeck],
+      schemaVersion: 2,
+      playerSchemaVersion: 1,
+      viewerBasePath: '/',
+      decks: [{ ...remoteDeck, routing: { kind: 'legacy-history' } }],
       notes: {},
       approvedSourceRoot: path.dirname(configPath),
       viewerOrigin: 'http://127.0.0.1:4173',
@@ -300,7 +420,7 @@ test('connect writes schema v1 mode 0600 and a failed fetch leaves the config un
   });
 });
 
-test('connect persists validated v2 playback metadata in schema v1 local config', async () => {
+test('connect persists validated v2 playback metadata in schema 2', async () => {
   await withTempDir(async (directory) => {
     const configPath = path.join(directory, 'config', 'local-config.json');
     const v2Deck = {
@@ -321,9 +441,11 @@ test('connect persists validated v2 playback metadata in schema v1 local config'
           { status: 200 },
         ),
     });
-    assert.deepEqual(result.config.decks, [v2Deck]);
-    assert.equal(result.config.schemaVersion, 1);
-    assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')).decks, [v2Deck]);
+    const expected = [{ ...v2Deck, routing: { kind: 'legacy-history' } }];
+    assert.deepEqual(result.config.decks, expected);
+    assert.equal(result.config.schemaVersion, 2);
+    assert.equal(result.config.playerSchemaVersion, 2);
+    assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')).decks, expected);
   });
 });
 

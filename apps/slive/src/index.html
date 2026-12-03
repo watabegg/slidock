@@ -416,10 +416,10 @@
         </section>
         <section class="settings-section" aria-labelledby="connection-title">
           <h2 id="connection-title">接続先</h2>
-          <form id="connection-form">
+          <form id="connection-form" novalidate>
             <div class="connection-options">
               <label><input type="radio" name="connection" value="local" />このPCの資料</label>
-              <label><input type="radio" name="connection" value="web" />Slidock のURL</label>
+              <label><input type="radio" name="connection" value="web" />Slidock の URL</label>
             </div>
             <p id="local-unavailable" class="settings-hint" hidden>
               ローカル資料を指定して起動すると選べます。
@@ -427,12 +427,12 @@
             <label id="connection-url-label" for="connection-url">URL</label>
             <input
               id="connection-url"
-              type="url"
-              placeholder="https://slides.example.com"
+              type="text"
+              inputmode="url"
+              placeholder="https://example.com/slides/"
               autocomplete="off"
               spellcheck="false"
             />
-            <p id="connection-hint" class="settings-hint">localhost のURLも指定できます。</p>
             <div class="settings-actions">
               <button id="connection-apply" class="button primary" type="submit">
                 接続して再起動

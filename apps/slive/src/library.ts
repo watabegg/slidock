@@ -1,5 +1,9 @@
 import { createCatalogClient, createPaginatedCatalogSource } from '@slidock/slidock/client';
-import type { CatalogDeck, JsonValue } from '@slidock/protocol/contracts';
+import {
+  isResourcePathWithinBase,
+  type CatalogDeck,
+  type JsonValue,
+} from '@slidock/protocol/contracts';
 import type { LibraryViewModel, LibraryCard } from './contract';
 
 const text = (value: JsonValue | undefined): string =>
@@ -11,6 +15,7 @@ const text = (value: JsonValue | undefined): string =>
 
 export function mountLibrary(options: {
   origin: string;
+  basePath: string;
   decks: NativeDeck[];
   render: (vm: LibraryViewModel) => void;
   titlesChanged: () => void;
@@ -23,7 +28,7 @@ export function mountLibrary(options: {
   let status: LibraryViewModel['status'] = 'loading';
   let generation = 0;
   const categories = new Map<string, { label: string; count: number }>();
-  const catalogUrl = new URL('/catalog.json', options.origin);
+  const catalogUrl = new URL(`${options.basePath}catalog.json`, options.origin);
   const client = createCatalogClient(
     createPaginatedCatalogSource({
       url: catalogUrl.href,
@@ -89,11 +94,16 @@ export function mountLibrary(options: {
   function thumbnail(item: CatalogDeck | undefined): string | null {
     if (!item) return null;
     try {
-      const src = new URL(item.thumbnail.src, catalogUrl);
+      const input = item.thumbnail.src;
+      const rawPath = input.split(/[?#]/, 1)[0].replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '');
+      const pathname = rawPath.startsWith('/') ? rawPath : options.basePath + rawPath;
+      if (!isResourcePathWithinBase(pathname, options.basePath)) return null;
+      const src = new URL(input, catalogUrl);
       // Custom-scheme URLs have opaque origins in some WebViews.
       if (
         src.protocol === catalogUrl.protocol &&
         src.host === catalogUrl.host &&
+        isResourcePathWithinBase(src.pathname, options.basePath) &&
         !src.username &&
         !src.password
       )

@@ -1,4 +1,5 @@
 export {
+  assertStaticPagesExist,
   canonicalEntryForId,
   inspectDeckSource,
   loadSlidevParser,

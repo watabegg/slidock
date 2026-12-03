@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { ValidatedPlayerDocument } from '@slidock/protocol/contracts';
+import { parseRemoteSiteUrl } from '@slidock/protocol/contracts';
 import type { RemoteStageConfig } from './config.js';
 import { StageToolsError, withConfigLock, writeConfigAtomically } from './config.js';
 import { readAuthHeadersFile } from './auth-headers.mjs';
@@ -17,11 +17,6 @@ export type ConnectStageResult = {
   unsupportedDecks: Array<{ id: string; reason: string }>;
 };
 
-type FetchPlayerDocumentOptions = {
-  fetchImpl?: typeof fetch;
-  requestHeaders?: Record<string, string>;
-};
-
 function requireAbsolutePath(name: string, value: string): string {
   if (typeof value !== 'string' || !path.isAbsolute(value) || value.includes('\0'))
     throw new StageToolsError('INVALID_INPUT', `${name} must be an absolute path`);
@@ -36,27 +31,25 @@ export async function connectStage(options: ConnectStageOptions): Promise<Connec
       options.headersFile === undefined
         ? undefined
         : requireAbsolutePath('headersFile', options.headersFile);
-    const origin = normalizeOrigin(options.origin);
+    const site = parseRemoteSiteUrl(options.origin);
 
     return await withConfigLock(configInput, async (configPath) => {
       const auth =
         headersFile === undefined
           ? undefined
-          : await readAuthHeadersFile(headersFile, origin, normalizeOrigin);
-      const fetchRemote = fetchPlayerDocument as (
-        origin: string,
-        options: FetchPlayerDocumentOptions,
-      ) => Promise<unknown>;
-      const result = (await fetchRemote(origin, {
+          : await readAuthHeadersFile(headersFile, site.origin, normalizeOrigin);
+      const result = await fetchPlayerDocument(site.siteUrl, {
         fetchImpl: options.fetchImpl,
         requestHeaders: auth?.headers,
-      })) as ValidatedPlayerDocument;
+      });
       const config: RemoteStageConfig = {
-        schemaVersion: 1,
+        schemaVersion: 2,
+        viewerBasePath: result.basePath,
+        playerSchemaVersion: result.schemaVersion,
         decks: result.decks,
         notes: {},
         approvedSourceRoot: path.dirname(configPath),
-        viewerOrigin: origin,
+        viewerOrigin: site.origin,
         ...(auth === undefined ? {} : { authHeadersFile: auth.absolutePath }),
       };
       await writeConfigAtomically(configPath, config);

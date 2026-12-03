@@ -65,7 +65,7 @@ class FakeFrame {
   }
 }
 
-function createController({ decks = [], role = 'presenter' } = {}) {
+function createController({ decks = defaultDecks, role = 'presenter', basePath = '/' } = {}) {
   const timers = new Map();
   const timerIds = new Set();
   let nextTimerId = 0;
@@ -94,6 +94,7 @@ function createController({ decks = [], role = 'presenter' } = {}) {
   const frame = new FakeFrame('deck');
   const controller = new window.NativeFrameController(frame, {
     origin: 'https://slides.example.test',
+    basePath,
     decks,
   });
   return { controller, frame, timerIds, timers, advance: (ms) => (now += ms) };
@@ -115,8 +116,19 @@ const playbackDeck = {
   revision: 'revision-A',
   entry: '/course/topic-one/1',
   clickTotals: [0, 1],
+  routing: { kind: 'legacy-history' },
   playback: { kind: 'revision-query', parameter: 'revision' },
 };
+
+const defaultDecks = ['course/topic-one', 'course/topic-two', 'course/second', 'other'].map(
+  (id) => ({
+    id,
+    revision: 'revision-A',
+    entry: `/${id}/1`,
+    clickTotals: [0, 2, 0],
+    routing: { kind: 'legacy-history' },
+  }),
+);
 
 function reportFor(overrides = {}) {
   return {
@@ -132,6 +144,108 @@ function reportFor(overrides = {}) {
     ...overrides,
   };
 }
+
+test('directory-index frames validate ready and rendered URLs across page changes and retry', () => {
+  const basePath = '/slides/';
+  const deck = {
+    ...defaultDecks[0],
+    entry: '/slides/course/topic-one/1/',
+    routing: { kind: 'directory-index' },
+  };
+  const { controller, frame, advance } = createController({ decks: [deck], basePath });
+  const initial = state();
+  controller.update(initial);
+  const firstUrl = new URL(frame.src);
+  assert.equal(firstUrl.pathname, deck.entry);
+  const event = (data) =>
+    controller.message({ source: frame.contentWindow, origin: firstUrl.origin, data });
+  const ready = {
+    protocolVersion: 1,
+    deckId: deck.id,
+    mount: firstUrl.searchParams.get('nativeMount'),
+    documentToken: 'static-1',
+  };
+
+  const current = state({ page: 2, clickIndex: 1, sessionRevision: 2 });
+  controller.update(current);
+  frame.dispatch('load');
+  for (const url of [
+    undefined,
+    frame.src.replace('/slides/', '/slides2/'),
+    frame.src.replace('/1/', '/1'),
+    frame.src.replace('/1/', '/2/'),
+    frame.src.replace('nativeProtocol=1', 'nativeProtocol=2'),
+    `${frame.src}&nativeProtocol=1`,
+    `${frame.src}&clicks=0`,
+  ]) {
+    event({ nativeBridgeReady: { ...ready, url } });
+    assert.equal(controller.documentToken(), null, String(url));
+  }
+  event({ nativeBridgeReady: { ...ready, url: frame.src } });
+  assert.equal(controller.documentToken(), 'static-1');
+  assert.equal(frame.messages.at(-1)[0].nativeState.page, 2);
+  assert.equal(frame.messages.at(-1)[1], firstUrl.origin);
+
+  const url = `${firstUrl.origin}/slides/course/topic-one/2/?clicks=1&embedded=true`;
+  const report = reportFor({
+    url,
+    page: 2,
+    clickIndex: 1,
+    sessionRevision: 2,
+    documentToken: 'static-1',
+  });
+  for (const wrong of [
+    url.replace('/slides/', '/slides/../slides/'),
+    url.replace('/slides/', '/slides2/'),
+    url.replace('/2/', '/1/'),
+    url.replace('/2/', '/2'),
+    url.replace('clicks=1', 'clicks=0'),
+    `${url}&clicks=1`,
+    `${url}&nativePreview=true`,
+  ]) {
+    event({ nativeRendered: { ...report, url: wrong } });
+    assert.equal(controller.stats.acknowledgements, 0, wrong);
+  }
+  event({ nativeRendered: report });
+  assert.equal(controller.stats.acknowledgements, 1);
+  controller.update(state({ page: 3, sessionRevision: 3 }));
+  advance(16_000);
+  event({ nativeRendered: report });
+  controller.retry();
+  const retry = new URL(frame.src);
+  assert.equal(retry.pathname, '/slides/course/topic-one/3/');
+  assert.equal(retry.searchParams.get('clicks'), '0');
+  assert.notEqual(retry.searchParams.get('nativeMount'), ready.mount);
+});
+
+test('invalid frame entries and page or click indexes do not start navigation', async () => {
+  const deck = {
+    ...defaultDecks[0],
+    entry: '/slides/course/topic-one/1/',
+    routing: { kind: 'directory-index' },
+  };
+  const { controller, frame } = createController({ decks: [deck], basePath: '/slides/' });
+  for (const overrides of [
+    { deckId: 'unknown' },
+    { page: 0 },
+    { page: 4 },
+    { page: 1.5 },
+    { clickIndex: -1 },
+    { clickIndex: 2 ** 32 },
+    { clickIndex: 1 },
+  ]) {
+    const invalid = state(overrides);
+    assert.equal(await controller.prepare(invalid), 'failed');
+    controller.update(invalid);
+    assert.equal(frame.src, '');
+  }
+  const wrong = createController({
+    decks: [{ ...deck, entry: '/other/course/topic-one/1/' }],
+    basePath: '/slides/',
+  });
+  wrong.controller.update(state());
+  assert.equal(wrong.frame.src, '');
+});
 
 test('revision-query frames pin the content URL, retain native flags, and reject mismatched acknowledgements', () => {
   const { controller, frame, timerIds } = createController({ decks: [playbackDeck] });

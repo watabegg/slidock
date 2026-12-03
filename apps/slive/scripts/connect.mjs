@@ -27,7 +27,7 @@ export function parseConnectArgs(
   { cwd = process.cwd(), defaultConfig = defaultConfigPath } = {},
 ) {
   const usage =
-    'usage: node apps/slive/scripts/connect.mjs <origin> [--headers-file <path>] [--config <path>]';
+    'usage: node apps/slive/scripts/connect.mjs <site-url> [--headers-file <path>] [--config <path>]';
   if (!Array.isArray(argv) || argv.length === 0) throw new Error(usage);
   const [origin, ...rest] = argv;
   if (!origin || origin.startsWith('-')) throw new Error(usage);
@@ -54,7 +54,7 @@ export async function runConnectCli(argv = process.argv.slice(2)) {
     headersFile: args.headersFile === undefined ? undefined : path.resolve(args.headersFile),
   });
   console.log(
-    `Connected to ${config.viewerOrigin}; loaded ${config.decks.length} supported deck(s).`,
+    `Connected to ${config.viewerOrigin}${config.viewerBasePath}; loaded ${config.decks.length} supported deck(s).`,
   );
   for (const deck of unsupportedDecks)
     console.warn(`Skipped unsupported deck ${deck.id}: ${deck.reason}`);

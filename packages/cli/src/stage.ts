@@ -1,6 +1,14 @@
-import { readFile, stat } from 'node:fs/promises';
-import { validatePlayerDocument } from '@slidock/protocol/contracts';
-import { normalizeOrigin, readAuthHeadersFile } from '@slidock/slive-tools/node';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import {
+  isCanonicalBasePath,
+  parseRemoteSiteUrl,
+  validatePlayerDocument,
+} from '@slidock/protocol/contracts';
+import {
+  assertStaticPagesExist,
+  normalizeOrigin,
+  readAuthHeadersFile,
+} from '@slidock/slive-tools/node';
 import { connectStage, prepareStage, type StageToolsError } from '@slidock/slive-tools';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { type ParseArgsOptionsConfig } from 'node:util';
@@ -114,15 +122,18 @@ function doctorCheck(checks: DoctorCheck[], name: string, ok: boolean, message: 
   checks.push({ name, ok, message });
 }
 
-function validRuntimeNotes(value: unknown): boolean {
+function validRuntimeNotes(value: unknown, schema2: boolean, remote: boolean): boolean {
   if (!isRecord(value)) return false;
+  if (schema2 && remote) return Object.keys(value).length === 0;
   return Object.values(value).every((note) => {
     if (!isRecord(note)) return false;
     if (
       typeof note.source !== 'string' ||
       !isAbsolute(note.source) ||
+      note.source.includes('\0') ||
       typeof note.revision !== 'string' ||
       note.revision.length === 0 ||
+      (schema2 && !/^[a-f\d]{64}$/i.test(note.revision)) ||
       !Array.isArray(note.slots)
     )
       return false;
@@ -136,6 +147,53 @@ function validRuntimeNotes(value: unknown): boolean {
         (slot.end as number) >= (slot.start as number)
       );
     });
+  });
+}
+
+function readRuntimeDecks(runtime: JsonRecord) {
+  if (!Array.isArray(runtime.decks)) throw new Error('invalid decks');
+  const schema2 = runtime.schemaVersion === 2;
+  const version = schema2 ? runtime.playerSchemaVersion : undefined;
+  const base = schema2 ? runtime.viewerBasePath : '/';
+  if (!isCanonicalBasePath(base) || (version !== 3 && base !== '/'))
+    throw new Error('invalid base path');
+  if (
+    !schema2 &&
+    (Object.hasOwn(runtime, 'viewerBasePath') || Object.hasOwn(runtime, 'playerSchemaVersion'))
+  )
+    throw new Error('static settings require schemaVersion 2');
+  if (schema2 && version !== 1 && version !== 2 && version !== 3)
+    throw new Error('invalid player schema version');
+  if (version === 3)
+    return validatePlayerDocument({
+      schemaVersion: 3,
+      protocolVersion: 1,
+      basePath: base,
+      decks: runtime.decks,
+      unsupportedDecks: [],
+    }).decks;
+
+  const ids = new Set<string>();
+  return runtime.decks.map((deck: unknown) => {
+    if (!isRecord(deck) || typeof deck.id !== 'string' || ids.has(deck.id))
+      throw new Error('invalid deck id');
+    ids.add(deck.id);
+    const { routing, ...legacy } = deck;
+    if (
+      schema2
+        ? !isRecord(routing) ||
+          routing.kind !== 'legacy-history' ||
+          Object.keys(routing).length !== 1
+        : Object.hasOwn(deck, 'routing')
+    )
+      throw new Error('invalid legacy routing');
+    if (!schema2 && legacy.entry === `/${deck.id}/index.html`) legacy.entry = `/${deck.id}/1`;
+    return validatePlayerDocument({
+      schemaVersion: version === 2 || legacy.playback != null ? 2 : 1,
+      protocolVersion: 1,
+      decks: [legacy],
+      unsupportedDecks: [],
+    }).decks[0];
   });
 }
 
@@ -195,14 +253,16 @@ async function runStageDoctor(parsed: ParsedCommand, cwd: string, json: boolean)
     doctorCheck(checks, 'playback', false, 'Playback target could not be checked');
     doctorCheck(checks, 'source-root', false, 'Approved source root could not be checked');
   } else {
-    const notesOk = validRuntimeNotes(runtime.notes);
+    const schema2 = runtime.schemaVersion === 2;
+    const remoteConfigured = runtime.viewerOrigin !== undefined;
+    const notesOk = validRuntimeNotes(runtime.notes, schema2, remoteConfigured);
     doctorCheck(
       checks,
       'notes',
       notesOk,
       notesOk ? 'Runtime notes map is valid' : 'Runtime notes map is invalid',
     );
-    const schemaOk = runtime.schemaVersion === undefined || runtime.schemaVersion === 1;
+    const schemaOk = runtime.schemaVersion === undefined || runtime.schemaVersion === 1 || schema2;
     doctorCheck(
       checks,
       'schema',
@@ -210,24 +270,20 @@ async function runStageDoctor(parsed: ParsedCommand, cwd: string, json: boolean)
       schemaOk
         ? runtime.schemaVersion === undefined
           ? 'Legacy config schema is supported'
-          : 'Runtime schemaVersion 1 is supported'
+          : `Runtime schemaVersion ${runtime.schemaVersion} is supported`
         : 'Runtime schemaVersion is unsupported',
     );
+    let decks: ReturnType<typeof readRuntimeDecks> | undefined;
     try {
-      if (!Array.isArray(runtime.decks)) throw new Error('invalid decks');
-      validatePlayerDocument({
-        schemaVersion: 1,
-        protocolVersion: 1,
-        decks: runtime.decks,
-        unsupportedDecks: [],
-      });
-      doctorCheck(checks, 'native-decks', true, `Validated ${runtime.decks.length} native decks`);
+      const registry = readRuntimeDecks(runtime);
+      if (registry.length === 0) throw new Error('no native decks');
+      decks = registry;
+      doctorCheck(checks, 'native-decks', true, `Validated ${decks.length} native decks`);
     } catch {
       doctorCheck(checks, 'native-decks', false, 'Runtime native deck registry is invalid');
     }
 
     const siteConfigured = runtime.siteRoot !== undefined;
-    const remoteConfigured = runtime.viewerOrigin !== undefined;
     const legacyLocal = runtime.schemaVersion === undefined && !remoteConfigured;
     if (siteConfigured === remoteConfigured && !legacyLocal) {
       doctorCheck(
@@ -240,10 +296,15 @@ async function runStageDoctor(parsed: ParsedCommand, cwd: string, json: boolean)
     } else {
       const isRemote = remoteConfigured;
       let normalizedOrigin: string | undefined;
+      let localRoot: string | undefined;
       let targetReady = false;
       if (isRemote) {
         try {
-          normalizedOrigin = normalizeOrigin(runtime.viewerOrigin);
+          if (schema2) {
+            const site = parseRemoteSiteUrl(runtime.viewerOrigin);
+            if (site.origin !== runtime.viewerOrigin) throw new Error('noncanonical viewerOrigin');
+            normalizedOrigin = site.origin;
+          } else normalizedOrigin = normalizeOrigin(runtime.viewerOrigin);
           targetReady = true;
         } catch {
           targetReady = false;
@@ -256,6 +317,8 @@ async function runStageDoctor(parsed: ParsedCommand, cwd: string, json: boolean)
         if (typeof siteRoot === 'string' && isAbsolute(siteRoot) && !siteRoot.includes('\0')) {
           try {
             targetReady = (await stat(siteRoot)).isDirectory();
+            if (targetReady && runtime.playerSchemaVersion === 3)
+              localRoot = await realpath(siteRoot);
           } catch {
             targetReady = false;
           }
@@ -273,6 +336,18 @@ async function runStageDoctor(parsed: ParsedCommand, cwd: string, json: boolean)
             ? 'Remote origin is invalid'
             : 'Local site directory is missing or invalid',
       );
+      if (localRoot && decks && runtime.playerSchemaVersion === 3) {
+        try {
+          for (const deck of decks)
+            await assertStaticPagesExist(localRoot, {
+              id: deck.id,
+              pages: deck.clickTotals.length,
+            });
+          doctorCheck(checks, 'static-pages', true, 'Local static pages exist');
+        } catch {
+          doctorCheck(checks, 'static-pages', false, 'A local static page is missing or invalid');
+        }
+      }
 
       const approvedRoot = runtime.approvedSourceRoot;
       let sourceReady =
@@ -422,19 +497,21 @@ async function runStagePrepareOrConnect(
     return;
   }
 
-  if (parsed.positionals.length > 1)
-    failInput('slive connect accepts one origin positional argument');
+  if (parsed.positionals.length > 1) failInput('slive connect accepts one site URL');
   const originFlag = optionString(parsed.values, 'origin');
   const positionalOrigin = parsed.positionals[0];
   if (originFlag !== undefined && positionalOrigin !== undefined)
-    failInput('provide the connect origin either positionally or with --origin, not both');
+    failInput('provide the site URL either positionally or with --origin');
   const rawOrigin = originFlag ?? positionalOrigin ?? (settings.origin as string | undefined);
-  if (rawOrigin === undefined) failInput('slive connect requires an origin or --origin');
-  let origin: string;
+  if (rawOrigin === undefined) failInput('slive connect requires a site URL or --origin');
+  let site: ReturnType<typeof parseRemoteSiteUrl>;
   try {
-    origin = normalizeOrigin(rawOrigin);
+    site = parseRemoteSiteUrl(rawOrigin);
   } catch {
-    failInput('Stage origin must be an HTTPS root or exact HTTP loopback origin', 'INVALID_ORIGIN');
+    failInput(
+      'Enter an HTTPS site URL or HTTP loopback site URL, for example https://example.com/slides/',
+      'INVALID_ORIGIN',
+    );
   }
   const headersFile = stagePath(
     optionString(parsed.values, 'headers-file'),
@@ -445,14 +522,14 @@ async function runStagePrepareOrConnect(
   );
   if (headersFile !== undefined) {
     try {
-      await readAuthHeadersFile(headersFile, origin, normalizeOrigin);
+      await readAuthHeadersFile(headersFile, site.origin, normalizeOrigin);
     } catch {
       failInput('Stage authentication header file is invalid or inaccessible', 'INVALID_AUTH_FILE');
     }
   }
   try {
     const result = await connectStage({
-      origin,
+      origin: site.siteUrl,
       configPath: outputConfig,
       ...(headersFile === undefined ? {} : { headersFile }),
     });
@@ -478,7 +555,7 @@ function isStageError(error: unknown): error is StageToolsError {
 
 function stageHelp(): string {
   return [
-    'Usage: slive <prepare|connect|doctor> [options] [origin]',
+    'Usage: slive <prepare|connect|doctor> [options] [site-url]',
     '',
     'Commands:',
     '  prepare     Copy a Hub site into a local Stage runtime',
@@ -488,7 +565,7 @@ function stageHelp(): string {
     'Common options: --config PATH, --json, --help (-h), --version',
     'prepare: --site PATH --fixtures-root PATH --output-config PATH --receipt PATH',
     '         --legacy-source-root PATH --dependency-root PATH',
-    'connect: ORIGIN (or --origin ORIGIN) --headers-file PATH --output-config PATH',
+    'connect: SITE_URL (or --origin SITE_URL) --headers-file PATH --output-config PATH',
     'doctor:  --output-config PATH (read-only; no native OS/binary readiness check)',
     '--config reads CLI settings; --output-config selects the generated runtime config.',
     'Default runtime config: ./.slidev-stage/local-config.json',

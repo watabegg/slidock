@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs/promises';
+import { encodeDeckPath, isCanonicalBasePath } from '@slidock/protocol/contracts';
 import { inspectDeckSource } from '@slidock/slidev-adapter/inspect-deck';
 import { loadSlidevParser as loadAdapterSlidevParser } from '@slidock/slidev-adapter/runtime';
 
@@ -19,16 +20,12 @@ function isSafeDeckId(id) {
   );
 }
 
-function encodeDeckId(id) {
-  return id.split('/').map(encodeURIComponent).join('/');
-}
-
 export function canonicalEntryForId(id) {
   if (!isSafeDeckId(id))
     throw new Error(
       `unsafe native deck id ${JSON.stringify(id)}; use nested ASCII letters, numbers, dot, underscore, tilde, or hyphen segments`,
     );
-  return `/${encodeDeckId(id)}/1`;
+  return `/${encodeDeckPath(id)}/1`;
 }
 
 export function validateManifest(manifest) {
@@ -37,16 +34,30 @@ export function validateManifest(manifest) {
   if (manifest.schemaVersion !== 1) throw new Error('public manifest schemaVersion must be 1');
   if (!Array.isArray(manifest.decks) || manifest.decks.length === 0)
     throw new Error('public manifest must contain a non-empty decks array');
+  const isStatic = Object.hasOwn(manifest, 'staticRoutes');
+  if (isStatic) {
+    const routes = manifest.staticRoutes;
+    if (!isPlainObject(routes) || routes.kind !== 'directory-index' || routes.version !== 1)
+      throw new Error('unsupported public manifest staticRoutes');
+    if (!isCanonicalBasePath(manifest.basePath))
+      throw new Error('static public manifest basePath must be canonical');
+  } else if (Object.hasOwn(manifest, 'basePath') && manifest.basePath !== '/') {
+    throw new Error('a subpath site must be rebuilt with static playback');
+  }
 
   const seenIds = new Set();
   for (const [index, deck] of manifest.decks.entries()) {
     const label = `public manifest deck ${index + 1}`;
     if (!deck || typeof deck !== 'object' || Array.isArray(deck))
       throw new Error(`${label} must be an object`);
-    if (!isSafeDeckId(deck.id))
+    if (isStatic) {
+      if (!isSafeStaticDeckId(deck.id))
+        throw new Error(`${label} has an unsafe static path ${JSON.stringify(deck.id)}`);
+    } else if (!isSafeDeckId(deck.id)) {
       throw new Error(
         `${label} has an unsupported native id ${JSON.stringify(deck.id)}; use nested ASCII letters, numbers, dot, underscore, tilde, or hyphen segments`,
       );
+    }
     if (seenIds.has(deck.id))
       throw new Error(`public manifest contains duplicate deck id ${JSON.stringify(deck.id)}`);
     seenIds.add(deck.id);
@@ -60,12 +71,28 @@ export function validateManifest(manifest) {
       throw new Error(`${label} pages must be a positive integer`);
     if (typeof deck.revision !== 'string' || !/^[a-f\d]{64}$/i.test(deck.revision))
       throw new Error(`${label} revision must be a SHA-256 hex string`);
-    const expectedEntry = canonicalEntryForId(deck.id);
+    const expectedEntry = isStatic
+      ? `${manifest.basePath}${encodeDeckPath(deck.id)}/1/`
+      : canonicalEntryForId(deck.id);
     if (deck.entry !== expectedEntry)
       throw new Error(`${label} entry must be the canonical route ${expectedEntry}`);
   }
 
   return manifest;
+}
+
+function isSafeStaticDeckId(id) {
+  return (
+    typeof id === 'string' &&
+    id.split('/').every(
+      (segment) =>
+        segment.length > 0 &&
+        // oxlint-disable-next-line no-control-regex -- Static IDs will be used as disk paths.
+        !/[\\%?#:<>|"*\u0000-\u001f\u007f]|[. ]$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(
+          segment,
+        ),
+    )
+  );
 }
 
 function isPlainObject(value) {
@@ -188,8 +215,12 @@ export async function readManifestSnapshot(
   )
     return { bytes, manifest: validateManifest(manifest) };
 
-  if (manifest.decks.every((deck) => Object.hasOwn(deck, 'sourcePath')))
+  if (Object.hasOwn(manifest, 'staticRoutes')) {
+    if (manifest.decks.some((deck) => Object.hasOwn(deck, 'sourcePath')))
+      throw new Error('static public manifest must keep sourcePath in its private receipt');
+  } else if (manifest.decks.every((deck) => Object.hasOwn(deck, 'sourcePath'))) {
     return { bytes, manifest: validateManifest(manifest) };
+  }
 
   if (
     typeof receiptPath !== 'string' ||
@@ -272,6 +303,18 @@ export async function assertDeckEntryExists(site, id) {
     await fs.access(path.join(site, ...id.split('/'), 'index.html'));
   } catch {
     await fs.access(path.join(site, 'index.html'));
+  }
+}
+
+export async function assertStaticPagesExist(site, { id, pages }) {
+  for (let page = 1; page <= pages; page++) {
+    const entry = path.join(site, ...id.split('/'), String(page), 'index.html');
+    try {
+      if ((await fs.realpath(entry)) === entry && (await fs.stat(entry)).isFile()) continue;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    }
+    throw new Error(`missing physical index.html for ${id}/${page}/`);
   }
 }
 

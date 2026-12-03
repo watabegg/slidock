@@ -138,8 +138,20 @@ async function startApp(role = 'presenter') {
               return {
                 session: initial,
                 deckSwitch,
-                decks: [{ id: 'deck', clickTotals: [0, 1] }],
+                decks: [
+                  {
+                    id: 'deck',
+                    revision: committed.revision,
+                    entry: '/deck/1',
+                    clickTotals: [0, 1],
+                    routing: { kind: 'legacy-history' },
+                  },
+                ],
                 viewerOrigin: 'https://example.test',
+                viewerBasePath: '/',
+                playerSchemaVersion: 1,
+                sourceOrigin: null,
+                sourceBasePath: null,
                 notesMode: 'sidecar',
                 notesAvailable: true,
               };

@@ -20,6 +20,8 @@ const configuredSite =
 const site = path.resolve(configuredSite);
 const output = path.resolve(process.argv[3] || path.join(stageRoot, 'artifacts/flicker'));
 const manifest = JSON.parse(await readFile(path.join(site, 'manifest.json'), 'utf8'));
+const basePath = manifest.basePath ?? '/';
+const isStatic = manifest.staticRoutes?.kind === 'directory-index';
 const browser = await chromium.launch({
   channel: 'chromium',
   headless: true,
@@ -49,7 +51,7 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     let content, file;
-    if (failedModules.has(url.pathname.slice(1))) {
+    if (failedModules.has(url.pathname.slice(basePath.length))) {
       res.writeHead(404, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
       res.end('fixture missing module');
       return;
@@ -58,10 +60,13 @@ const server = createServer(async (req, res) => {
       file = path.join(stageRoot, 'dist', path.basename(url.pathname));
       content = await readFile(file);
     } else {
-      file = path.join(site, decodeURIComponent(url.pathname));
+      if (!url.pathname.startsWith(basePath)) throw new Error('outside the fixture site');
+      file = path.join(site, decodeURIComponent(url.pathname.slice(basePath.length)));
+      if (isStatic && url.pathname.endsWith('/')) file = path.join(file, 'index.html');
       try {
         content = await readFile(file);
       } catch {
+        if (isStatic) throw new Error('missing static fixture page');
         const deck = manifest.decks.find((d) =>
           url.pathname.startsWith(`/${d.id.split('/').map(encodeURIComponent).join('/')}/`),
         );
@@ -76,16 +81,16 @@ const server = createServer(async (req, res) => {
       if (
         path.extname(file) === '.html' &&
         delayedDeck &&
-        url.pathname.startsWith(`/${delayedDeck}/`)
+        url.pathname.startsWith(`${basePath}${delayedDeck}/`)
       )
         await new Promise((resolve) => setTimeout(resolve, 350));
       if (
         path.extname(file) === '.html' &&
         failedDeck &&
-        url.pathname.startsWith(`/${failedDeck}/`)
+        url.pathname.startsWith(`${basePath}${failedDeck}/`)
       )
         content = '<head></head><body>fixture failed document</body>';
-      if (path.extname(file) === '.html')
+      if (!isStatic && path.extname(file) === '.html')
         content = content.toString().replace('<head>', `<head><script>${bridge}</script>`);
     }
     res.writeHead(200, {
@@ -109,12 +114,15 @@ page.on('request', (request) => {
 });
 const presenter = await context.newPage();
 presenter.on('pageerror', (error) => console.error('presenter', error.message));
-const decks = manifest.decks.map((deck) => ({
-  id: deck.id,
-  entry: deck.entry,
-  revision: deck.revision,
-  clickTotals: [0, 2, 0],
-}));
+const decks = isStatic
+  ? JSON.parse(await readFile(path.join(site, 'native-player.json'), 'utf8')).decks
+  : manifest.decks.map((deck) => ({
+      id: deck.id,
+      entry: deck.entry,
+      revision: deck.revision,
+      clickTotals: [0, 2, 0],
+      routing: { kind: 'legacy-history' },
+    }));
 let session = {
   deckId: decks[0].id,
   revision: decks[0].revision,
@@ -158,11 +166,14 @@ async function mockInvoke(role, command, args) {
       return {
         decks,
         viewerOrigin: origin,
+        viewerBasePath: basePath,
+        playerSchemaVersion: isStatic ? 3 : 1,
         session,
         deckSwitch,
         notesMode: 'markdown',
         notesAvailable: true,
         sourceOrigin: null,
+        sourceBasePath: null,
       };
     case 'settings_get':
       return {

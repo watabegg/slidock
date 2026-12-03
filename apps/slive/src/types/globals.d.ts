@@ -6,7 +6,7 @@ import type {
   NativeBridgeFailure as ContractNativeBridgeFailure,
   NativeBridgeReady as ContractNativeBridgeReady,
   NativeClickElement as ContractNativeClickElement,
-  NativeDeck as ContractNativeDeck,
+  ValidatedNativeDeck as ContractNativeDeck,
   NativeFrameState as ContractNativeFrameState,
   NativeNavigationAction as ContractNativeNavigationAction,
   NativePointerSample as ContractNativePointerSample,
@@ -105,9 +105,12 @@ declare global {
     deckSwitch: DeckSwitch;
     decks: NativeDeck[];
     viewerOrigin: string;
+    viewerBasePath: string;
+    playerSchemaVersion: 1 | 2 | 3;
     notesAvailable: boolean;
     notesMode: 'markdown' | 'sidecar';
     sourceOrigin: string | null;
+    sourceBasePath: string | null;
   }
 
   interface NativeNoteView {
@@ -272,7 +275,7 @@ declare global {
     };
     NativeFrameController: new (
       frame: HTMLIFrameElement,
-      options: { origin: string; decks?: NativeDeck[] } & NativeFrameCallbacks,
+      options: { origin: string; basePath: string; decks: NativeDeck[] } & NativeFrameCallbacks,
     ) => NativeFrameControllerInstance;
     __nativePoc?: NativePoc;
   }

@@ -1,6 +1,8 @@
 import { resyncCapable } from '@slidock/protocol';
 import { sameResyncRequest } from './input-forward';
 import {
+  encodeDeckPath,
+  isCanonicalBasePath,
   isNativeBridgeDiagnostic,
   isNativeBridgeFailure,
   isNativeNavigationAction,
@@ -30,6 +32,7 @@ interface NativeFrameSlot {
   trustedInput: boolean;
   token: string | null;
   mount: string | null;
+  loadState: NativeSession | null;
   desired: NativeSession | null;
   attempt: FrameAttempt | null;
   timer: number | null;
@@ -97,6 +100,7 @@ function isNativeFrameMessage(value: unknown): value is NativeFrameMessage {
 window.NativeFrameController = class implements NativeFrameControllerInstance {
   declare origin: string;
   declare decks: NativeDeck[];
+  private readonly basePath: string;
   declare callbacks: Required<NativeFrameCallbacks>;
   declare preview: boolean;
   declare active: NativeFrameSlot;
@@ -121,6 +125,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     frame: HTMLIFrameElement,
     {
       origin,
+      basePath,
       decks,
       onRendered = () => {},
       onInput = () => {},
@@ -131,10 +136,11 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       onInvalidated = () => {},
       onStatus = () => {},
       onResyncOutcome = () => {},
-    }: { origin: string; decks?: NativeDeck[] } & NativeFrameCallbacks,
+    }: { origin: string; basePath: string; decks: NativeDeck[] } & NativeFrameCallbacks,
   ) {
     this.origin = origin;
-    this.decks = decks ?? [];
+    this.basePath = basePath;
+    this.decks = decks;
     this.callbacks = {
       onRendered,
       onInput,
@@ -193,6 +199,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       trustedInput: false,
       token: null,
       mount: null,
+      loadState: null,
       desired: null,
       attempt: null,
       timer: null,
@@ -296,6 +303,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   prepare(state: NativeSession): Promise<'ready' | 'failed' | 'cancelled'> {
     this.discardResync();
     this.discardPreparation();
+    if (!this.routeFor(state)) return Promise.resolve('failed');
     if (
       this.active.deckId === state.deckId &&
       this.active.desired?.revision === state.revision &&
@@ -489,6 +497,10 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
 
   update(state: NativeSession): void {
     if (this.latest && state.sessionRevision < this.latest.sessionRevision) return;
+    if (!this.routeFor(state)) {
+      this.callbacks.onError('スライドのページまたはクリック位置が無効です');
+      return;
+    }
     if (this.latest?.deckId !== state.deckId || this.latest.revision !== state.revision)
       this.discardResync();
     this.latest = { ...state };
@@ -539,13 +551,43 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     );
   }
 
+  private routeFor(state: NativeSession): { deck: NativeDeck; pathname: string } | undefined {
+    const deck = this.decks.find(({ id }) => id === state.deckId);
+    if (
+      !deck ||
+      !Number.isSafeInteger(state.page) ||
+      state.page < 1 ||
+      state.page > deck.clickTotals.length ||
+      !Number.isSafeInteger(state.clickIndex) ||
+      state.clickIndex < 0 ||
+      state.clickIndex > 0xffff_ffff ||
+      state.clickIndex > deck.clickTotals[state.page - 1] ||
+      !deck.id
+        .split('/')
+        .every(
+          (segment) => /^[A-Za-z0-9._~-]+$/.test(segment) && segment !== '.' && segment !== '..',
+        )
+    )
+      return;
+    const id = encodeDeckPath(deck.id);
+    if (deck.routing.kind === 'directory-index') {
+      if (!isCanonicalBasePath(this.basePath) || deck.entry !== `${this.basePath}${id}/1/`) return;
+      return { deck, pathname: `${this.basePath}${id}/${state.page}/` };
+    }
+    if (this.basePath === '/' && (deck.entry === `/${id}/1` || deck.entry === `/${id}/index.html`))
+      return { deck, pathname: `/${id}/${state.page}` };
+  }
+
   private navigate(target: NativeFrameSlot, state: NativeSession): void {
+    const route = this.routeFor(state);
+    if (!route) return;
     const invalidateActive = target === this.active && target.desired !== null;
     this.cancel(target);
     target.deckId = state.deckId;
     target.awaitingLoad = true;
     target.mount = `${Date.now()}-${++this.mountId}-${Math.random().toString(36).slice(2)}`;
     target.desired = state;
+    target.loadState = state;
     const query = new URLSearchParams({
       clicks: String(state.clickIndex),
       embedded: 'true',
@@ -553,10 +595,9 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       nativeProtocol: '1',
       nativeParentOrigin: location.origin,
     });
-    if (this.decks.find((deck) => deck.id === state.deckId)?.playback?.kind === 'revision-query')
-      query.set('revision', state.revision);
+    if (route.deck.playback?.kind === 'revision-query') query.set('revision', state.revision);
     if (this.preview) query.set('nativePreview', 'true');
-    target.frame.src = `${this.origin}/${state.deckId.split('/').map(encodeURIComponent).join('/')}/${state.page}?${query}`;
+    target.frame.src = `${this.origin}${route.pathname}?${query}`;
     this.beginAttempt(target);
     if (invalidateActive && !this.preview) this.callbacks.onInvalidated(this.role);
   }
@@ -566,6 +607,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     this.resetDocument(slot);
     slot.desired = null;
     slot.mount = null;
+    slot.loadState = null;
   }
 
   private clearTimer(slot: NativeFrameSlot): void {
@@ -674,6 +716,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       return;
     }
     slot.token = ready.documentToken;
+    slot.loadState = null;
     slot.pointerProtocol = ready.pointerProtocol ?? 0;
     slot.trustedInput = ready.trustedInput === true;
     this.stats.documentLoads++;
@@ -690,6 +733,21 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       ready.documentToken === slot.readyCandidate?.documentToken
     )
       return;
+    // Rust can advance while the document loads. Ready describes the URL we loaded.
+    const state = slot.loadState ?? slot.desired;
+    const route = state && this.routeFor(state);
+    if (
+      state &&
+      route?.deck.routing.kind === 'directory-index' &&
+      (!slot.mount ||
+        !this.matchesStaticUrl(
+          'url' in ready ? ready.url : undefined,
+          route.pathname,
+          state.clickIndex,
+          slot.mount,
+        ))
+    )
+      return;
     if (slot.token !== null || slot.readyCandidate) {
       // The WindowProxy can deliver a new document's ready before its load.
       this.invalidateDocument(slot);
@@ -702,6 +760,37 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     }
     if (slot.awaitingLoad) slot.readyCandidate = ready;
     else this.adoptReady(slot, ready);
+  }
+
+  private matchesStaticUrl(
+    value: unknown,
+    pathname: string,
+    clickIndex: number,
+    mount: string | null,
+  ): boolean {
+    if (
+      typeof value !== 'string' ||
+      value.split(/[?#]/, 1)[0] !== `${this.origin}${pathname}` ||
+      !URL.canParse(value)
+    )
+      return false;
+    const query = new URL(value).searchParams;
+    const clicks = query.getAll('clicks');
+    return (
+      clicks.length === 1 &&
+      /^[0-9]+$/.test(clicks[0]) &&
+      Number(clicks[0]) === clickIndex &&
+      this.queryMatches(query, 'embedded', 'true') &&
+      this.queryMatches(query, 'nativePreview', this.preview ? 'true' : null) &&
+      this.queryMatches(query, 'nativeMount', mount) &&
+      this.queryMatches(query, 'nativeProtocol', mount === null ? null : '1') &&
+      this.queryMatches(query, 'nativeParentOrigin', mount === null ? null : location.origin)
+    );
+  }
+
+  private queryMatches(query: URLSearchParams, key: string, expected: string | null): boolean {
+    const values = query.getAll(key);
+    return expected === null ? values.length === 0 : values.length === 1 && values[0] === expected;
   }
 
   message(event: MessageEvent<unknown>): boolean {
@@ -766,6 +855,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     if (data.nativeRendered) {
       const report = data.nativeRendered;
       const desired = slot.desired;
+      const route = this.routeFor(desired);
       if (
         slot.token === null ||
         slot.sentAt === null ||
@@ -775,12 +865,14 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
         report.page !== desired.page ||
         report.clickIndex !== desired.clickIndex ||
         report.sessionRevision !== desired.sessionRevision ||
-        report.sessionRevision !== expected?.sessionRevision
+        report.sessionRevision !== expected?.sessionRevision ||
+        !route
       )
         return true;
-      if (
-        this.decks.find((deck) => deck.id === desired.deckId)?.playback?.kind === 'revision-query'
-      ) {
+      if (route.deck.routing.kind === 'directory-index') {
+        if (!this.matchesStaticUrl(report.url, route.pathname, desired.clickIndex, null))
+          return true;
+      } else if (route.deck.playback?.kind === 'revision-query') {
         let reportedRevision: string | null = null;
         try {
           const reportedUrl = new URL(report.url);
