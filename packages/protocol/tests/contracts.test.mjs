@@ -212,6 +212,11 @@ test('bridge ready drops invalid pointer protocol capabilities without losing re
     mount: null,
   };
   assert.deepEqual(parseNativeBridgeReady(ready), ready);
+  const staticReady = { ...ready, url: 'https://example.test/slides/course/topic-1/1/' };
+  assert.deepEqual(parseNativeBridgeReady(staticReady), staticReady);
+  for (const url of [null, 1, undefined]) {
+    assert.equal(parseNativeBridgeReady({ ...staticReady, url }), undefined);
+  }
   for (const pointerProtocol of [0, 1, 2]) {
     const input = { ...ready, pointerProtocol };
     assert.equal(isNativeBridgeReady(input), true);

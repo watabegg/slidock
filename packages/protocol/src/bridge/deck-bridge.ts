@@ -712,6 +712,7 @@ function staticClicks(value: NativeSlidevQueryValue): number | undefined {
         deckId,
         documentToken,
         mount: params.get('nativeMount'),
+        ...(staticEntry ? { url: location.href } : {}),
       },
     });
     void applyLatest();

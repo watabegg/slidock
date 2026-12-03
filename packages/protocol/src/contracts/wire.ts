@@ -43,6 +43,7 @@ export interface NativeBridgeReady {
   deckId: string;
   documentToken: string;
   mount: string | null;
+  url?: string;
 }
 
 export interface NativeBridgeFailure {

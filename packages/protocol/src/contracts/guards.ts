@@ -97,7 +97,8 @@ export function isNativeBridgeReady(value: unknown): value is NativeBridgeReady 
     (!Object.hasOwn(value, 'trustedInput') || typeof value.trustedInput === 'boolean') &&
     typeof value.deckId === 'string' &&
     typeof value.documentToken === 'string' &&
-    (typeof value.mount === 'string' || value.mount === null)
+    (typeof value.mount === 'string' || value.mount === null) &&
+    (!Object.hasOwn(value, 'url') || typeof value.url === 'string')
   );
 }
 

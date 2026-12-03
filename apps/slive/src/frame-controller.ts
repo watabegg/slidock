@@ -740,12 +740,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
       state &&
       route?.deck.routing.kind === 'directory-index' &&
       (!slot.mount ||
-        !this.matchesStaticUrl(
-          'url' in ready ? ready.url : undefined,
-          route.pathname,
-          state.clickIndex,
-          slot.mount,
-        ))
+        !this.matchesStaticUrl(ready.url, route.pathname, state.clickIndex, slot.mount))
     )
       return;
     if (slot.token !== null || slot.readyCandidate) {
