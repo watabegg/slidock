@@ -36,7 +36,16 @@ class FakeMouseEvent {
 class FakePointerEvent extends FakeMouseEvent {}
 class FakeWheelEvent extends FakeMouseEvent {}
 
-function createBridge({ preview = false, beforeReplace, initialRoute } = {}) {
+function createBridge({
+  preview = false,
+  beforeReplace,
+  initialRoute,
+  staticEntry,
+  deckPath = '/deck',
+  initialUrl = 'https://slides.test/deck/1?nativeProtocol=1&nativeParentOrigin=https://host.test&nativeMount=mount&revision=abc',
+  load = async () => ({ default: {} }),
+  standalone = false,
+} = {}) {
   const messages = [];
   const listeners = new Map();
   const frames = [];
@@ -52,24 +61,28 @@ function createBridge({ preview = false, beforeReplace, initialRoute } = {}) {
     querySelector: () => null,
     querySelectorAll: (selector) => (selector === '.slidev-vclick-target' ? clickTargets : []),
   };
-  const location = new URL(
-    'https://slides.test/deck/1?nativeProtocol=1&nativeParentOrigin=https://host.test&nativeMount=mount&revision=abc',
-  );
+  const location = new URL(initialUrl);
   if (preview) location.searchParams.set('nativePreview', 'true');
   let hit = null;
   const parent = { postMessage: (message) => messages.push(message) };
   const router = {
-    currentRoute: { value: { path: '/', query: {} } },
+    currentRoute: { value: { path: '/', query: {}, hash: '' } },
     async isReady() {
       await initialRoute;
-      router.currentRoute.value = { path: '/1', query: Object.fromEntries(location.searchParams) };
+      router.currentRoute.value = {
+        path: location.pathname.slice(deckPath.length),
+        query: Object.fromEntries(location.searchParams),
+        hash: location.hash,
+      };
     },
-    async replace({ path, query }) {
-      replacements.push({ path, query });
+    async replace({ path, query, hash }) {
+      replacements.push({ path, query, hash });
       await beforeReplace?.(query);
-      location.pathname = `/deck${path}`;
+      location.pathname = `${deckPath}${path}`;
       location.search = new URLSearchParams(query);
-      router.currentRoute.value = { path, query };
+      if (hash !== undefined) location.hash = hash;
+      slide.dataset.slidevNo = path.split('/')[1];
+      router.currentRoute.value = { path, query, hash };
     },
   };
   const document = {
@@ -85,7 +98,11 @@ function createBridge({ preview = false, beforeReplace, initialRoute } = {}) {
     elementFromPoint: () => (typeof hit === 'function' ? hit(domClick) : hit),
   };
   const window = {
-    __slidevLabNative: { router, slides: [{ load: async () => ({ default: {} }) }] },
+    __slidockStaticEntry: staticEntry,
+    __slidevLabNative: {
+      router,
+      slides: staticEntry === undefined ? [{ load }] : [{ load }, { load }],
+    },
     addEventListener: (name, callback) => {
       const callbacks = listeners.get(name) ?? [];
       callbacks.push(callback);
@@ -96,7 +113,7 @@ function createBridge({ preview = false, beforeReplace, initialRoute } = {}) {
   };
   vm.runInNewContext(source, {
     window,
-    parent,
+    parent: standalone ? window : parent,
     Element: FakeElement,
     HTMLCanvasElement: FakeCanvas,
     Node: FakeElement,
@@ -116,6 +133,7 @@ function createBridge({ preview = false, beforeReplace, initialRoute } = {}) {
   return {
     messages,
     replacements,
+    location,
     currentClick: () => domClick,
     clickTargets(elements) {
       clickTargets = elements;
@@ -131,7 +149,7 @@ function createBridge({ preview = false, beforeReplace, initialRoute } = {}) {
       return event.stopped;
     },
     control(data, origin = 'https://host.test', isTrusted = true) {
-      for (const listener of listeners.get('message'))
+      for (const listener of listeners.get('message') ?? [])
         listener({ source: parent, origin, data, isTrusted });
     },
     send(sessionRevision, clickIndex = 0) {
@@ -169,6 +187,152 @@ test('bridge waits for Vue Router to read the initial mount and revision query',
   assert.equal(query.revision, 'abc');
   assert.equal(query.nativeMount, 'mount');
   assert.equal(query.clicks, '1');
+});
+
+const staticEntry = {
+  version: 1,
+  basePath: '/slides/',
+  deckId: 'topic/deep',
+  pageCount: 2,
+  features: { presenter: true, print: false, browserExporter: false },
+};
+const nativeQuery = 'nativeProtocol=1&nativeParentOrigin=https://host.test&nativeMount=mount';
+const staticOptions = {
+  staticEntry,
+  deckPath: '/slides/topic/deep',
+  initialUrl: `https://slides.test/slides/topic/deep/1/?${nativeQuery}&clicks=0&probe=a%2Bb#anchor`,
+};
+
+test('static bridge waits for router readiness and reports loaded only after assets and frames', async () => {
+  let releaseRouter;
+  let releaseSlide;
+  const initialRoute = new Promise((resolve) => (releaseRouter = resolve));
+  const slideAsset = new Promise((resolve) => (releaseSlide = resolve));
+  const bridge = createBridge({ ...staticOptions, initialRoute, load: () => slideAsset });
+  const state = { deckId: 'topic/deep', page: 2, clickIndex: 2, sessionRevision: 1 };
+  bridge.control({ nativeState: state });
+  await bridge.flush();
+  assert.deepEqual(bridge.messages, []);
+  releaseRouter();
+  await bridge.flush();
+  assert.equal(bridge.messages.length, 1);
+  assert.equal(bridge.messages[0].nativeBridgeReady.deckId, 'topic/deep');
+  assert.equal(bridge.messages[0].nativeBridgeReady.mount, 'mount');
+  assert.deepEqual(bridge.replacements, []);
+
+  releaseSlide({ default: {} });
+  await bridge.flush();
+  await bridge.frame('1');
+  assert.equal(bridge.messages.length, 1);
+  await bridge.frame('1');
+  const [{ path, query, hash }] = bridge.replacements;
+  assert.equal(path, '/2/');
+  assert.equal(query.clicks, '2');
+  assert.equal(query.probe, 'a+b');
+  assert.equal(query.nativeMount, 'mount');
+  assert.equal(hash, '#anchor');
+  const report = bridge.messages[1].nativeRendered;
+  assert.equal(report.loaded, true);
+  assert.equal(report.deckId, 'topic/deep');
+  assert.equal(report.page, 2);
+  assert.equal(report.clickIndex, 2);
+  assert.equal(new URL(report.url).pathname, '/slides/topic/deep/2/');
+  assert.equal(new URL(report.url).hash, '#anchor');
+});
+
+test('static bridge rejects malformed context and never falls back to a pathname id', async () => {
+  for (const context of [
+    null,
+    { ...staticEntry, version: 2 },
+    { ...staticEntry, basePath: '/slides' },
+    { ...staticEntry, deckId: '' },
+    { ...staticEntry, pageCount: 0 },
+    { ...staticEntry, pageCount: Number.MAX_SAFE_INTEGER + 1 },
+    { ...staticEntry, features: { ...staticEntry.features, print: 'false' } },
+    { ...staticEntry, features: { ...staticEntry.features, clickTotals: [0, 2] } },
+    { ...staticEntry, clickTotals: [0, 2] },
+  ]) {
+    const bridge = createBridge({ ...staticOptions, staticEntry: context });
+    await bridge.flush();
+    assert.equal(bridge.messages.length, 1);
+    assert.match(bridge.messages[0].nativeFailure.message, /invalid Slidock static entry/);
+  }
+});
+
+test('static bridge rejects invalid initial routes and duplicate native query values', async () => {
+  const expectedPath = '/slides/topic/deep/1/';
+  const failures = [
+    ['/slides2/topic/deep/1/', 'clicks=0'],
+    ['/slides/topic/other/1/', 'clicks=0'],
+    ['/slides/topic/deep/1', 'clicks=0'],
+    ['/slides/topic/deep/01/', 'clicks=0'],
+    ['/slides/topic/deep/3/', 'clicks=0'],
+    ['/slides/topic/deep/presenter/1/', 'clicks=0'],
+    [expectedPath, 'probe=present'],
+    [expectedPath, 'clicks=0&cl%69cks=0'],
+    [expectedPath, 'clicks='],
+    [expectedPath, 'clicks=-1'],
+    [expectedPath, 'clicks=1e0'],
+    [expectedPath, 'clicks=4294967296'],
+    ...[
+      'nativeProtocol=1',
+      'nativeParentOrigin=https://host.test',
+      'nativeMount=mount',
+      'nativePreview=true&nativePreview=true',
+      'embedded=true&embedded=true',
+    ].map((duplicate) => [expectedPath, `clicks=0&${duplicate}`]),
+  ];
+  for (const [path, query] of failures) {
+    const bridge = createBridge({
+      ...staticOptions,
+      initialUrl: `https://slides.test${path}?${nativeQuery}&${query}`,
+    });
+    await bridge.flush();
+    assert.equal(bridge.messages.length, 1);
+    assert.match(
+      bridge.messages[0].nativeFailure?.message,
+      /invalid initial static playback/,
+      path,
+    );
+  }
+});
+
+test('static bridge activates only in an opted-in native frame with a pathless parent origin', async () => {
+  for (const overrides of [
+    { standalone: true },
+    { initialUrl: staticOptions.initialUrl.replace('nativeProtocol=1', 'nativeProtocol=2') },
+    {
+      initialUrl: staticOptions.initialUrl.replace(
+        'https://host.test',
+        'https://host.test/slides/',
+      ),
+    },
+  ]) {
+    const bridge = createBridge({ ...staticOptions, ...overrides });
+    await bridge.flush();
+    assert.deepEqual(bridge.messages, []);
+  }
+});
+
+test('static bridge cancels anchor clicks outside the selected deck playback routes', () => {
+  const bridge = createBridge(staticOptions);
+  const navigate = (href, target = null) => {
+    const link = new FakeElement(['a[href]', 'a,button']);
+    link.getAttribute = (name) => (name === 'href' ? href : target);
+    const event = new FakeMouseEvent('click', { target: link });
+    bridge.event(event);
+    return event.defaultPrevented === true;
+  };
+  assert.equal(navigate('/slides/topic/deep/2/'), false);
+  for (const href of [
+    '/slides/topic/deep/3/',
+    '/slides/topic/deep/presenter/1/',
+    '/slides2/topic/deep/1/',
+    '/slides/topic/other/1/',
+    'https://other.test/slides/topic/deep/1/',
+  ])
+    assert.equal(navigate(href), true, href);
+  assert.equal(navigate('/slides/topic/deep/1/', '_blank'), true);
 });
 
 test('a re-entering slide may become transparent after the first visibility check', async () => {

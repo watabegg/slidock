@@ -9,12 +9,25 @@ export { validateCatalog } from './catalog.js';
 export type {
   NativeDeck,
   NativeDeckPlayback,
+  NativeDeckRouting,
+  NativeDeckV3,
   PlayerDocument,
   PlayerDocumentV1,
   PlayerDocumentV2,
+  PlayerDocumentV3,
+  ValidatedNativeDeck,
   ValidatedPlayerDocument,
 } from './player.js';
 export { validatePlayerDocument } from './player.js';
+export type { RemoteSiteUrl, SlidockStaticEntry } from './site.js';
+export {
+  encodeDeckPath,
+  isCanonicalBasePath,
+  isResourcePathWithinBase,
+  isSlidockStaticEntry,
+  normalizeBasePath,
+  parseRemoteSiteUrl,
+} from './site.js';
 export {
   isNativeBridgeDiagnostic,
   isNativeBridgeFailure,

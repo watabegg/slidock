@@ -1,4 +1,5 @@
 import { isNativeFrameState, isNativePointerSample } from '../contracts/guards.js';
+import { encodeDeckPath, isSlidockStaticEntry } from '../contracts/site.js';
 import { POINTER_PROTOCOL_CLICK_AWARE } from '../contracts/wire.js';
 import type {
   NativeFrameState,
@@ -9,6 +10,13 @@ import { deckPointer, inSlide } from './pointer.js';
 import type { NativeSlidevQueryValue, NativeSlidevRuntime } from './types.js';
 
 const replayTimeoutMs = 5000;
+const nativeQueryKeys = [
+  'nativeProtocol',
+  'nativeParentOrigin',
+  'nativeMount',
+  'nativePreview',
+  'embedded',
+];
 type ReplayBatch = {
   id: number;
   samples: NativePointerReplay[];
@@ -28,27 +36,74 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
   }
 }
 
+function isParentOrigin(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  // Tauri also uses a custom scheme whose origin the URL API serializes as "null".
+  return (
+    url.origin === value ||
+    (url.protocol === 'tauri:' && !!url.host && value === `tauri://${url.host}`)
+  );
+}
+
+function staticClicks(value: NativeSlidevQueryValue): number | undefined {
+  if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) return;
+  const clicks = Number(value);
+  if (clicks <= 0xffff_ffff) return clicks;
+}
+
 (() => {
   if (window.__nativeSlidevBridge) return;
   const params = new URLSearchParams(location.search);
   const parentOrigin = params.get('nativeParentOrigin');
+  const staticEntry = window.__slidockStaticEntry;
+  if (
+    staticEntry !== undefined &&
+    (parent === window ||
+      params.get('nativeProtocol') !== '1' ||
+      !parentOrigin ||
+      !isParentOrigin(parentOrigin))
+  )
+    return;
   if (
     params.get('nativeProtocol') === '1' &&
     (parent === window || !parentOrigin || !params.get('nativeMount'))
   )
     return;
-  // Installed before module/theme listeners by the local server or opt-in Web player.
-  window.__nativeSlidevBridge = true;
-  const preview = params.has('nativePreview');
-  const deckId = location.pathname
-    .replace(/\/\d+\/?$/, '')
-    .replace(/^\//, '')
-    .split('/')
-    .map(decodeURIComponent)
-    .join('/');
   const documentToken = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const post = (data: Record<string, unknown>): void =>
     parent.postMessage(data, parentOrigin && parentOrigin !== 'null' ? parentOrigin : '*');
+  function postFailure(error: unknown): void {
+    post({
+      nativeFailure: { documentToken, mount: params.get('nativeMount'), message: String(error) },
+    });
+  }
+  if (staticEntry !== undefined && !isSlidockStaticEntry(staticEntry)) {
+    postFailure('invalid Slidock static entry');
+    return;
+  }
+  const deckId =
+    staticEntry?.deckId ??
+    location.pathname
+      .replace(/\/\d+\/?$/, '')
+      .replace(/^\//, '')
+      .split('/')
+      .map(decodeURIComponent)
+      .join('/');
+  const deckBase = staticEntry && `${staticEntry.basePath}${encodeDeckPath(deckId)}/`;
+  const initialPath = location.pathname;
+  const preview = params.has('nativePreview');
+  // Installed before module/theme listeners by the local server or opt-in Web player.
+  window.__nativeSlidevBridge = true;
+
+  function staticPage(pathname: string): number | undefined {
+    if (!deckBase || !staticEntry || !pathname.startsWith(deckBase)) return;
+    const path = pathname.slice(deckBase.length);
+    if (!/^[1-9][0-9]*\/$/.test(path)) return;
+    const page = Number(path.slice(0, -1));
+    if (page <= staticEntry.pageCount) return page;
+  }
+
   const editing = (target: EventTarget | null): boolean =>
     target instanceof Element &&
     !!target.closest('input,textarea,select,[contenteditable=true],[contenteditable=""]');
@@ -147,6 +202,37 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
       },
       true,
     );
+  }
+  if (staticEntry) {
+    // Router guards cover SPA transitions. Native anchor activation also has a browser default.
+    for (const type of ['click', 'auxclick']) {
+      window.addEventListener(
+        type,
+        (event) => {
+          const target = event.target;
+          const element =
+            target instanceof Element
+              ? target
+              : target instanceof Node
+                ? target.parentElement
+                : null;
+          const link = element?.closest('a[href]');
+          if (!link) return;
+          const href = link.getAttribute('href')!;
+          const url = URL.canParse(href, location.href) ? new URL(href, location.href) : null;
+          const destination = link.getAttribute('target');
+          if (
+            url?.origin === location.origin &&
+            staticPage(url.pathname) !== undefined &&
+            (!destination || destination.toLowerCase() === '_self')
+          )
+            return;
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        },
+        true,
+      );
+    }
   }
   window.addEventListener(
     'click',
@@ -255,13 +341,17 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
     state: Pick<NativeFrameState, 'page' | 'clickIndex'>,
     nativeState = false,
   ): Promise<unknown> {
+    if (staticEntry && (state.page > staticEntry.pageCount || state.clickIndex > 0xffff_ffff))
+      throw new Error('native state is outside the static playback range');
+    const current = router.currentRoute.value;
     const query: Record<string, NativeSlidevQueryValue> = {
-      ...router.currentRoute.value.query,
+      ...current.query,
       clicks: String(state.clickIndex),
     };
     if (nativeState) query.embedded = 'true';
     if (preview) query.nativePreview = 'true';
-    return router.replace({ path: `/${state.page}`, query });
+    const path = `/${state.page}${staticEntry ? '/' : ''}`;
+    return router.replace(staticEntry ? { path, query, hash: current.hash } : { path, query });
   }
 
   function atRoute(
@@ -269,6 +359,16 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
     state: Pick<NativeFrameState, 'page' | 'clickIndex'>,
   ): boolean {
     const { path, query } = router.currentRoute.value;
+    if (staticEntry) {
+      const currentClicks = new URLSearchParams(location.search).getAll('clicks');
+      return (
+        path === `/${state.page}/` &&
+        staticPage(location.pathname) === state.page &&
+        currentClicks.length === 1 &&
+        staticClicks(currentClicks[0]) === state.clickIndex &&
+        staticClicks(query.clicks) === state.clickIndex
+      );
+    }
     return path === `/${state.page}` && Number(query.clicks || 0) === state.clickIndex;
   }
 
@@ -455,13 +555,7 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
           if (state !== latest) continue;
           pointer.scope();
           rendered = undefined;
-          post({
-            nativeFailure: {
-              documentToken,
-              mount: params.get('nativeMount'),
-              message: String(error),
-            },
-          });
+          postFailure(error);
         }
         break;
       }
@@ -586,14 +680,27 @@ function pointerReplay(value: unknown): NativePointerReplay | undefined {
       }
       // The hook is installed before Vue Router has read the initial URL query.
       await bounded(runtime()!.router.isReady(), 'native runtime router did not become ready');
+      if (staticEntry) {
+        const page = staticPage(initialPath);
+        const clicks = params.getAll('clicks');
+        const clickIndex = staticClicks(clicks[0]);
+        const current = new URLSearchParams(location.search);
+        if (
+          page === undefined ||
+          clicks.length !== 1 ||
+          clickIndex === undefined ||
+          nativeQueryKeys.some(
+            (key) =>
+              params.getAll(key).length > 1 ||
+              current.getAll(key).length > 1 ||
+              params.get(key) !== current.get(key),
+          ) ||
+          !atRoute(runtime()!.router, { page, clickIndex })
+        )
+          throw new Error('invalid initial static playback route or query');
+      }
     } catch (error) {
-      post({
-        nativeFailure: {
-          documentToken,
-          mount: params.get('nativeMount'),
-          message: String(error),
-        },
-      });
+      postFailure(error);
       return;
     }
     ready = true;
