@@ -41,6 +41,20 @@ test('only plain deck roots normalize while local shared inputs and theme roots 
     stableJson(compileContract(firstOptions)),
     stableJson(compileContract(secondOptions)),
   );
+  // Slidev and the native filesystem can represent these same paths differently.
+  // The adapter also exercises D:\\ paths; keep real filesystem policy checks here.
+  for (const options of [firstOptions, secondOptions]) {
+    assert.equal(
+      stableJson(compileContract(options)),
+      stableJson(
+        compileContract({
+          ...options,
+          roots: options.roots.map((path) => path.replaceAll('/', '\\')),
+          clientRoot: options.clientRoot.replaceAll('/', '\\'),
+        }),
+      ),
+    );
+  }
 
   const otherProject = join(root, 'other-project');
   const otherDeck = join(otherProject, 'slides', 'second');

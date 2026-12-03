@@ -191,8 +191,8 @@ export function compileContract(options: {
     config: Object.fromEntries(
       Object.entries(options.data.config).filter(([key]) => !runtimeOnlyFields.has(key)),
     ),
-    roots: options.roots,
-    clientRoot: options.clientRoot,
+    roots: options.roots.map(normalizeModulePath),
+    clientRoot: normalizeModulePath(options.clientRoot),
   };
 }
 export function stableJson(value: unknown): string | undefined {

@@ -19,7 +19,14 @@ export async function assertBrowserRoutes(c) {
       const details = await fn();
       results.push({ name, status: 'PASS', details });
     } catch (e) {
-      results.push({ name, status: 'FAIL', error: String(e), stack: e.stack });
+      const diagnostics = {
+        url: win()?.location.href,
+        text: doc()?.body?.innerText,
+        staticEntry: win()?.__slidockStaticEntry,
+        runtime: win()?.__slidevLab,
+        scripts: [...(doc()?.scripts || [])].map((script) => script.src),
+      };
+      results.push({ name, status: 'FAIL', error: String(e), stack: e.stack, diagnostics });
     }
     console.log(JSON.stringify(results.at(-1)));
   };

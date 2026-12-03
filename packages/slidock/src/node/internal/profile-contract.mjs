@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { normalizeModulePath } from '@slidock/slidev-adapter/runtime';
 import {
   compileContract as slidevCompileContract,
   stableJson,
@@ -70,7 +71,8 @@ export function compileContract(options) {
   const contract = slidevCompileContract(options);
   const deckRoot = typeof options.userRoot === 'string' ? resolve(options.userRoot) : undefined;
   if (!deckRoot || hasRootSensitiveInputs(deckRoot)) return contract;
-  const userRootIndex = contract.roots.lastIndexOf(deckRoot);
+  // Slidev uses pathe (forward slashes); node:path.resolve uses backslashes on Windows.
+  const userRootIndex = contract.roots.lastIndexOf(normalizeModulePath(deckRoot));
   if (userRootIndex < 0) return contract;
 
   // Slidev includes userRoot in roots. Plain deck roots have no shared inputs
@@ -81,7 +83,9 @@ export function compileContract(options) {
   return {
     ...contract,
     roots: contract.roots.map((root, index) =>
-      index === userRootIndex ? `<deck-root@${packageContext(deckRoot)}>` : root,
+      index === userRootIndex
+        ? `<deck-root@${normalizeModulePath(packageContext(deckRoot))}>`
+        : root,
     ),
   };
 }

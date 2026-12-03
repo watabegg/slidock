@@ -169,8 +169,13 @@ async function verifyBrowser({ browser, key, base, site, manifest, native, evide
   const origin = await listen(server);
   const parentOrigin = await listen(controllerHost);
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  const evidenceData = { key, requests, errors: [] };
+  const evidenceData = { key, requests, errors: [], consoleErrors: [] };
   page.on('pageerror', (error) => evidenceData.errors.push(String(error)));
+  // boot().catch(showStartupError) handles exceptions, so pageerror alone misses them.
+  page.on('console', (message) => {
+    if (message.type() === 'error')
+      evidenceData.consoleErrors.push({ text: message.text(), location: message.location() });
+  });
   try {
     const query = '?clicks=2&x=a%2Bb&x=a+b&x=a%20b';
     const redirect = await fetch(origin + base + 'welcome/1' + query, { redirect: 'manual' });

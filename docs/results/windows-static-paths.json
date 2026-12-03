@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-03",
+  "baseCommit": "9623ae6",
+  "scope": "Windows static compatibility fingerprint and router startup investigation",
+  "status": "partial-router-startup-unresolved",
+  "environment": {
+    "os": "Linux",
+    "node": "24.22.1",
+    "pnpm": "12.3.4",
+    "chromium": "153.0.8010.12"
+  },
+  "confirmedCause": {
+    "component": "compatibility groups",
+    "file": "packages/slidock/src/node/internal/profile-contract.mjs",
+    "line": 75,
+    "before": "Slidev forward-slash roots did not exactly match native Windows path.resolve(userRoot); plain deck roots remained in compile fingerprint",
+    "after": "normalize compile roots, clientRoot, native comparison key and package context sentinel to forward slashes"
+  },
+  "routerStartup": {
+    "cause": "unresolved",
+    "windowsExecution": "not run",
+    "missingEvidence": [
+      "actual Windows generated JavaScript and module IDs",
+      "handled startup console errors"
+    ],
+    "diagnosticsAdded": [
+      "browser.json.consoleErrors",
+      "browser.json.routes[].diagnostics"
+    ]
+  },
+  "verification": [
+    {
+      "command": "pnpm --filter @slidock/slidev-adapter test",
+      "exitCode": 0,
+      "pass": 27,
+      "fail": 0,
+      "log": "artifacts/winfix/adapter-test.log"
+    },
+    {
+      "command": "pnpm --filter @slidock/slidock test",
+      "env": {
+        "SLIDOCK_PACKAGES_BUILT": "1"
+      },
+      "exitCode": 0,
+      "pass": 95,
+      "fail": 0,
+      "log": "artifacts/winfix/slidock-test-final.log"
+    },
+    {
+      "command": "pnpm lint",
+      "exitCode": 0,
+      "log": "artifacts/winfix/lint-final.log"
+    },
+    {
+      "command": "pnpm format:check",
+      "exitCode": 0,
+      "initialExitCode": 1,
+      "initialFailure": "one newly added Windows test needed formatting; corrected with oxfmt",
+      "log": "artifacts/winfix/format-check-final.log"
+    },
+    {
+      "command": "pnpm typecheck",
+      "env": {
+        "SLIDOCK_PACKAGES_BUILT": "1"
+      },
+      "exitCode": 0,
+      "log": "artifacts/winfix/typecheck-final.log"
+    },
+    {
+      "command": "pnpm check",
+      "env": {
+        "SLIDOCK_PACKAGES_BUILT": "1"
+      },
+      "exitCode": 0,
+      "note": "completed before the extra Windows profile test was included in the slidock glob; full slidock tests rerun afterward",
+      "log": "artifacts/winfix/check.log"
+    },
+    {
+      "command": "pnpm verify:static-subpath",
+      "env": {
+        "SLIDOCK_STATIC_EVIDENCE": "artifacts/winfix/final-static",
+        "SLIDOCK_PACKAGES_BUILT": "1"
+      },
+      "log": "artifacts/winfix/static-final.log",
+      "exitCode": 0,
+      "matrix": [
+        {
+          "key": "52.15.2-repo-slides",
+          "status": "passed",
+          "routes": 8,
+          "native": true
+        },
+        {
+          "key": "52.15.2-root",
+          "status": "passed",
+          "routes": 8,
+          "native": true
+        },
+        {
+          "key": "52.15.2-slides",
+          "status": "passed",
+          "routes": 8,
+          "native": true
+        },
+        {
+          "key": "53.0.0-repo-slides",
+          "status": "passed",
+          "routes": 8,
+          "native": true
+        },
+        {
+          "key": "53.0.0-root",
+          "status": "passed",
+          "routes": 8,
+          "native": true
+        },
+        {
+          "key": "53.0.0-slides",
+          "status": "passed",
+          "routes": 8,
+          "native": true
+        }
+      ]
+    },
+    {
+      "command": "node --test artifacts/winfix/before-windows-profile.test.mjs",
+      "exitCode": 1,
+      "expectedFailure": true,
+      "failure": "old implementation keeps different plain deck roots in SHA256",
+      "log": "artifacts/winfix/before-windows-profile.log"
+    },
+    {
+      "command": "node artifacts/winfix/verify-isolated.mjs",
+      "exitCode": 0,
+      "groups": 3,
+      "routePass": 8,
+      "routeFail": 0,
+      "fileCount": 237,
+      "sharedAssets": 176,
+      "evidence": "artifacts/winfix/isolated-browser.json",
+      "note": "workspace pnpm dependencies; copied static fixture; group count alone did not reproduce Windows startup failure on Linux"
+    }
+  ],
+  "unverified": [
+    "Windows runner build and browser playback after patch",
+    "direct cause of router startup failure",
+    "actual Windows module identity, drive casing and physical path resolution"
+  ],
+  "report": "/home/watabegg/slidock/artifacts/winfix/report.md"
+}
