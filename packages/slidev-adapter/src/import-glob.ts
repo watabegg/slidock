@@ -7,7 +7,7 @@ const windowsPath = (path: string) => /^(?:[a-z]:[/\\]|[/\\]{2})/i.test(path);
 
 /** Slidev cannot express import globs across Windows volumes (including UNC shares). */
 export function selectSlidevUserRoot(options: GlobRoots, preferred = options.userRoot): string {
-  const targets = [options.userRoot, ...options.roots, options.clientRoot];
+  const targets = [options.userRoot, ...options.roots];
   const paths = [preferred, ...targets].some(windowsPath) ? win32 : posix;
   const reachable = (root: string) =>
     targets.every(
@@ -18,7 +18,7 @@ export function selectSlidevUserRoot(options: GlobRoots, preferred = options.use
     );
   if (!reachable(options.userRoot))
     throw new Error(
-      `Slidev import.meta.glob requires the deck, themes, addons and client on the same drive or UNC share. Paths: ${targets.join(', ')}. Move these inputs to one drive and rebuild.`,
+      `Slidev import.meta.glob requires the deck, themes and addons on the same drive or UNC share. Paths: ${targets.join(', ')}. Move these inputs to one drive and rebuild.`,
     );
   // Keep the build workspace unless it cannot address the input volume. Slidev's
   // fallback writes only its conventional node_modules/.slidev cache in the deck.

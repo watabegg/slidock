@@ -36,7 +36,7 @@ test('53 places cross-drive proxies in the original deck Slidev cache', () => {
   const selected = slidevBuildPaths(options, '53.0.0', 'D:/build/cache/0', 'D:/build/vite-root');
   assert.deepEqual(selected, { userRoot: options.userRoot, viteRoot: 'D:/build/vite-root' });
   const proxyDirectory = win32.join(selected.userRoot, 'node_modules/.slidev/virtual');
-  for (const target of [...options.roots, options.clientRoot])
+  for (const target of options.roots)
     assert.ok(!win32.isAbsolute(win32.relative(proxyDirectory, target)));
 });
 
@@ -63,11 +63,26 @@ test('52 aligns virtual glob base with Vite root, including same-drive builds an
   }
 });
 
+test('clientRoot alone may be on another drive for both build versions', () => {
+  const input = { ...options, clientRoot: 'D:/dependencies/@slidev/client' };
+  assert.equal(selectSlidevUserRoot(input), options.userRoot);
+  for (const version of ['52.15.2', '53.0.0']) {
+    for (const drive of ['C', 'D']) {
+      const userRoot = `${drive}:/build/cache/0`;
+      const viteRoot = `${drive}:/build/vite-root`;
+      assert.deepEqual(
+        slidevBuildPaths(input, version, userRoot, viteRoot),
+        slidevBuildPaths(options, version, userRoot, viteRoot),
+      );
+    }
+  }
+});
+
 test('inputs on different drives or UNC shares fail with paths and a remedy', () => {
   for (const changed of [
     { roots: [...options.roots, 'D:/addons/example'] },
     { roots: ['D:/theme', options.userRoot] },
-    { clientRoot: 'D:/dependencies/@slidev/client' },
+    { userRoot: 'D:/consumer/slides/welcome' },
   ]) {
     assert.throws(
       () => selectSlidevUserRoot({ ...options, ...changed }, 'D:/build'),
@@ -125,9 +140,10 @@ for (const dependencyRoot of [repositoryRoot, join(repositoryRoot, 'examples/sli
         relative: win32.relative,
       },
     );
+    const input = { ...options, clientRoot: 'E:/dependencies/@slidev/client' };
     for (const drive of ['C', 'D']) {
       const selected = slidevBuildPaths(
-        options,
+        input,
         runtime.cliVersion,
         `${drive}:/build/cache/0`,
         `${drive}:/build/vite-root`,

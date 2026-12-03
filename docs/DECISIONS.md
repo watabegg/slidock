@@ -440,11 +440,18 @@ Windows の static build において、`pathe` が返す `/` 区切りの `root
 
 なお、報告されている白画面およびルーター未起動の直接原因は提供証跡からは特定できておらず、Windows 実機でのビルドおよびブラウザ実行も未検証であるため、本修正をもって全体の問題が解決したとは判断していない。ルーター起動不具合については推測による製品コードの変更は行わず、原因特定に向けた診断ログの追加にとどめている。
 
-### 47.1 CI 直接原因の確定と Slidev 52/53 系・チャンクガードの実装
+### 47.1 Windows 異ドライブ間の `import.meta.glob` 基点解決と事前検証
 
-前の段落で記述した調査段階の不確実性は、提供された CI 証跡（`ci2/53.0.0-slides/browser.json` の `TypeError: (intermediate value).glob is not a function` および `main-BpS2U6p6-*.js` 内の `C:/...` 残存 `import.meta.glob`、入力 `C:`・出力 `D:` の構成）の検査により解消された。
+#### 原因の確定
+既存 §47 の初回調査では原因不明だったが、その後 CI 証跡 `ci2/53.0.0-slides/browser.json` に記録された `TypeError: (intermediate value).glob is not a function` と、`main-BpS2U6p6-*.js` 内に `C:/...` を参照する未変換の `import.meta.glob` が残存していたことから、入力 `C:` と出力 `D:` の間における glob 基点の問題と確定した。
 
-- **入力ボリューム検証と 53 系フォールバック**: `packages/slidev-adapter/src/import-glob.ts` にて `selectSlidevUserRoot` を導入し、入力ルート群（`userRoot`、`options.roots`、`clientRoot`）が同一の Windows ボリュームまたは UNC 共有にない場合は早期に失敗させる。53 系では出力先が到達可能なら従来の `workDir/cache/...` と Vite `root` を維持し、別ドライブ時のみ元デッキの `node_modules/.slidev/virtual` へフォールバックする。`dev-worker.ts` にも同じ入力ボリューム事前検査を追加した。
-- **52.15.2 系のバージョン差異と Vite `root` 整合**: 52.15.2 系は物理プロキシではなくインライン仮想モジュールで `base: '/'` の相対 `import.meta.glob` を出力するため、同一ドライブであっても `userRoot` と Vite `root` の不一致が問題となっていた。このため Windows の 52 系ではグラフ内の全デッキで Vite `root` と一致する共有 `userRoot`（同一ドライブは `workDir/vite-root`、別ドライブは元デッキの `node_modules/.slidev/slidock/<SHA256先頭16桁>`）を使用する。
-- **出力チャンクガードと既存契約の保持**: `packages/slidock/src/node/internal/bundle-guards.mjs` を `graph.mjs` と `empty.mjs` に組み込み、`generateBundle`（`post`）で生成 JS チャンク内の残存 `import.meta.glob` をテキスト検査して拒否する。コンパイル・グループ契約の計算順序や Linux および Windows 53 系同一ドライブの配置は変更していない。
-- **未検証の制約**: Linux での `pnpm check`、`verify:static-subpath`、および過去 CI バンドルに対するガード検証は完了したが、Windows 実機での `C:`/`D:` ビルド、ブラウザ検証、およびネイティブ/WebView 受入テストは未実行である。
+#### 採用した設計と判断理由
+- **ドライブ事前検証と例外**: `packages/slidev-adapter/src/import-glob.ts` の `selectSlidevUserRoot` において、`userRoot` と `roots`（テーマ、アドオン、デッキ）が同一の Windows ボリュームまたは UNC 共有にあるかを検証し、混在する場合は該当パスと案内を添えて拒否する。生成先が別ドライブとなる場合は、同一ドライブから glob を生成できるよう配置を変更する。dev サーバー（`dev-worker.ts`）では検査しない。dev は Slidev 本来の `userRoot` と root をそのまま使い、Windows CI ではデッキ（C:）とテーマ（D:）が別ドライブの dev テストが通っているため、検査を入れると動く構成を拒否してしまう。一方、`clientRoot` は glob 対象ではなく絶対パス import であるため検査対象から除外し、`clientRoot` のみが別ドライブにある構成は許容する。
+- **Slidev 53 の配置**: 物理 glob プロキシを使用するため、`workDir/cache/...` が入力に到達できる場合は従来配置を維持し、別ドライブ時は元デッキ `userRoot` 配下の `node_modules/.slidev/virtual` に配置する。これは上流キャッシュとしてそのまま残す。
+- **Slidev 52.15.2 の配置とクリーンアップ**: 仮想モジュールの inline glob と `base:'/'` を使用するため、Windows では各デッキの `userRoot` と Vite root を共有して一致させる。同一ドライブ時は `workDir/vite-root`、別ドライブ時は元デッキの `node_modules/.slidev/slidock/<workspaceのSHA256先頭16桁>` に配置する。`graph.mjs` が当該ビルドの再配置先のみを追跡し、`finally` で成功・失敗にかかわらず削除する。空になった `slidock` 親ディレクトリは `rmdir` で削除し、他ジョブが存在する場合は保持する。`.slidev` 全体および他ジョブのディレクトリは削除しない。
+- **正規表現テキストガードの廃止**: 過去に導入した生成 JS 向けの正規表現テキストガードは、表示文字列としての `import.meta.glob(` でも誤検知するため、`bundle-guards.mjs` とそのテストを削除し、`graph.mjs` および `empty.mjs` への組み込みを外した。AST ガードも導入せず、既知原因はドライブ事前検証と生成先選択によって予防する。
+- **既存挙動の維持**: `compile`/`group` 契約の計算順序、ならびに Linux および Windows 53 同一ドライブの配置は維持する。
+
+#### 検証状況と未確認事項
+- **実測済み**: `path.win32` の単体検査、実際にインストールされた 52/53 glob ヘルパーの式検査、および Linux 52 実ビルドで配置選択だけを差し替えて繰り返した成功・失敗後の削除と他ジョブ・`virtual` 保持の検証を実施し、対象テスト計 8 件が成功した。
+- **未確認**: Windows 実機での `C:`/`D:` ビルドおよびブラウザ動作、同一ドライブ 52 の実ファイルシステム挙動、ネイティブ / WebView2 環境は未確認であり、Linux 上の検証はこれらを代替しない。

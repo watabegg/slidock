@@ -1,5 +1,5 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, stat, rm, rmdir } from 'node:fs/promises';
 import { resolve, dirname, relative, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
@@ -20,7 +20,6 @@ import {
   publicFrontmatter,
 } from './catalog.mjs';
 import { compileContract, stableJson } from './profile-contract.mjs';
-import { untransformedGlobGuard } from './bundle-guards.mjs';
 import {
   loadSlidevParser,
   normalizeModulePath,
@@ -51,6 +50,21 @@ import {
   stripPrivateSlideData,
 } from '@slidock/slidev-adapter/static-runtime';
 export async function buildGraph(job, buildProfiles) {
+  const temporaryRoots = new Set();
+  try {
+    return await buildGraphInternal(job, buildProfiles, temporaryRoots);
+  } finally {
+    for (const root of temporaryRoots) {
+      await rm(root, { recursive: true, force: true });
+      await rmdir(dirname(root)).catch((error) => {
+        // Other jobs can still own siblings; never remove the shared parent recursively.
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+      });
+    }
+  }
+}
+
+async function buildGraphInternal(job, buildProfiles, temporaryRoots) {
   const groupJob = job.group || null;
   const sourceRoot = normalizeModulePath(resolve(job.sourceRoot));
   const workDir = normalizeModulePath(resolve(job.workDir));
@@ -123,6 +137,7 @@ export async function buildGraph(job, buildProfiles) {
       throw new Error(
         'Slidev import.meta.glob requires all decks in a shared build on the same drive',
       );
+    if (paths.viteRoot !== normalizeModulePath(viteRoot)) temporaryRoots.add(paths.viteRoot);
     options.userRoot = paths.userRoot;
     viteRoot = paths.viteRoot;
     await mkdir(options.userRoot, { recursive: true });
@@ -381,14 +396,7 @@ else {`
     cacheDir: join(workDir, 'vite-cache'),
     base: assetBase,
     publicDir: false,
-    plugins: [
-      frontendEntryPlugin,
-      adapter,
-      ...scoped,
-      ...common,
-      graphPlugin,
-      untransformedGlobGuard(),
-    ],
+    plugins: [frontendEntryPlugin, adapter, ...scoped, ...common, graphPlugin],
     build: { outDir, emptyOutDir: true, target: 'esnext', cssCodeSplit: true },
     define: { __VUE_PROD_DEVTOOLS__: false },
     resolve: { alias: [{ find: /^vue$/, replacement: vueEntry }] },

@@ -1,6 +1,6 @@
 {
   "date": "2026-12-03",
-  "baseCommit": "49bdd9a",
+  "baseCommit": "07cb990",
   "scope": "Windows static compatibility paths and cross-drive Slidev import glob workspaces",
   "status": "fixed-linux-verified-windows-unverified",
   "environment": {
@@ -26,10 +26,11 @@
       "53.0.0": "physical import-glob proxy under userRoot/node_modules/.slidev/virtual; use original deck userRoot when build workspace cannot address input drive",
       "52.15.2": "inline virtual glob with base:/; on Windows align all deck userRoots and Vite root, relocate root below original deck node_modules/.slidev/slidock/<workspace-hash> for cross-drive output"
     },
-    "mixedInputVolumes": "fail before creating Slidev plugins/server with input paths and move-to-one-drive guidance",
-    "bundleGuard": "post-ordered generateBundle rejects residual import.meta.glob/globEager in every generated JS chunk before write; graph, profiles and empty builds covered",
-    "dev": "original userRoot retained; mixed input volume validation added",
-    "linuxCompatibility": "placement and compile/group-ID algorithm unchanged; same group memberships and shared asset counts as previous six-case Linux matrix; fixed-install byte-for-byte equality not measured"
+    "mixedInputVolumes": "validate only userRoot and roots (deck, themes and addons); reject mixed drives/UNC shares before Slidev build plugins with input paths and guidance (dev server is not checked); clientRoot may be on a different volume because it uses absolute imports",
+    "bundleGuard": "removed: text matching rejects legitimate display strings; no AST replacement; prevent the known cross-drive cause with input-volume validation and compatible glob-generation roots",
+    "dev": "original userRoot retained; validate userRoot and roots only, excluding clientRoot",
+    "linuxCompatibility": "placement and compile/group-ID algorithm unchanged; same group memberships and shared asset counts as previous six-case Linux matrix; fixed-install byte-for-byte equality not measured",
+    "temporaryRoots": "graph owns only its relocated 52.15.2 Vite root under node_modules/.slidev/slidock/<workspace-hash>; finally removes it on success and failure, rmdir removes the parent only if empty; other jobs, .slidev and 53 virtual proxy cache are retained"
   },
   "verification": [
     {
@@ -41,50 +42,50 @@
       "fail": 0,
       "boundaryViolations": 0,
       "migrationExceptions": 0,
-      "log": "artifacts/winfix/phase2/check.log"
+      "log": "artifacts/winfix/review-fixes-check.log"
     },
     {
       "command": "pnpm --filter @slidock/slidock test",
       "exitCode": 0,
       "execution": "as a child command within pnpm check",
-      "log": "artifacts/winfix/phase2/check.log",
-      "pass": 97,
+      "log": "artifacts/winfix/review-fixes-check.log",
+      "pass": 96,
       "fail": 0
     },
     {
       "command": "pnpm --filter @slidock/slidev-adapter test",
       "exitCode": 0,
       "execution": "as a child command within pnpm check",
-      "log": "artifacts/winfix/phase2/check.log",
-      "pass": 33,
+      "log": "artifacts/winfix/review-fixes-check.log",
+      "pass": 34,
       "fail": 0
     },
     {
       "command": "pnpm lint",
       "exitCode": 0,
       "execution": "as a child command within pnpm check",
-      "log": "artifacts/winfix/phase2/check.log"
+      "log": "artifacts/winfix/review-fixes-check.log"
     },
     {
       "command": "pnpm format:check",
       "exitCode": 0,
       "execution": "as a child command within pnpm check",
-      "log": "artifacts/winfix/phase2/check.log"
+      "log": "artifacts/winfix/review-fixes-check.log"
     },
     {
       "command": "pnpm typecheck",
       "exitCode": 0,
       "execution": "as a child command within pnpm check",
-      "log": "artifacts/winfix/phase2/check.log"
+      "log": "artifacts/winfix/review-fixes-check.log"
     },
     {
       "command": "pnpm verify:static-subpath",
       "env": {
         "SLIDOCK_PACKAGES_BUILT": "1",
-        "SLIDOCK_STATIC_EVIDENCE": "artifacts/winfix/phase2/static"
+        "SLIDOCK_STATIC_EVIDENCE": "artifacts/winfix/review-fixes-static"
       },
       "exitCode": 0,
-      "log": "artifacts/winfix/phase2/static.log",
+      "log": "artifacts/winfix/review-fixes-static.log",
       "matrix": [
         {
           "key": "52.15.2-repo-slides",
@@ -229,19 +230,22 @@
       ]
     },
     {
-      "command": "node artifacts/winfix/phase2/check-ci-bundle.mjs",
+      "command": "node --test packages/slidev-adapter/tests/import-glob.test.mjs packages/slidock/tests/graph-cleanup.test.mjs",
       "exitCode": 0,
-      "result": "original failing Windows CI bundle rejected by guard",
-      "log": "artifacts/winfix/phase2/ci-bundle-guard.log"
+      "pass": 8,
+      "fail": 0,
+      "result": "clientRoot may use a different drive; actual installed 52/53 glob expressions resolve intended targets; Linux 52 graph builds with substituted cross-drive placement remove owned roots after success/failure, preserve siblings and virtual cache, and remove empty slidock parent",
+      "log": "artifacts/winfix/review-fixes-targeted-final.log"
     }
   ],
   "unverified": [
     "Windows actual C:/D: consumer build and browser playback with 52.15.2 and 53.0.0 after fix",
-    "Windows same-drive 52.15.2 Vite-root alignment and .slidev filesystem/cache behavior",
+    "Windows same-drive 52.15.2 Vite-root alignment, cross-drive temporary-root cleanup and .slidev filesystem/cache behavior",
     "Windows native application / WebView2 playback",
-    "fixed-install Linux byte-for-byte bundle comparison"
+    "fixed-install Linux byte-for-byte bundle comparison",
+    "Windows dev/build with only clientRoot on a different drive; unit helper acceptance verified on Linux"
   ],
-  "report": "/home/watabegg/slidock/artifacts/winfix/report2.md",
+  "report": "/home/watabegg/slidock/artifacts/winfix/report3.md",
   "previousInvestigation": {
     "baseCommit": "9623ae6",
     "status": "partial-router-startup-unresolved",
