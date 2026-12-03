@@ -6,11 +6,14 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { frameworkVersion, packFramework } from './pack-framework.mjs';
-import { configureInstallRetries } from './consumer-install.mjs';
+import {
+  frameworkArtifacts as artifactRoot,
+  frameworkVersion,
+  packFramework,
+} from './pack-framework.mjs';
+import { configureInstallRetries, npmCommand } from './consumer-install.mjs';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
-const artifactRoot = join(repository, 'artifacts/framework-v01');
 const frontendToolVersions = {
   '@vitejs/plugin-vue': '6.0.10',
   vite: '8.3.3',
@@ -56,7 +59,7 @@ function assert(condition, message) {
 }
 
 async function loadPreviouslyPackedFramework() {
-  const output = join(repository, 'artifacts/framework-v01/packed');
+  const output = join(artifactRoot, 'packed');
   const savedReport = JSON.parse(await readFile(join(output, 'pack-report.json'), 'utf8'));
   assert(
     savedReport.status === 'passed',
@@ -191,7 +194,7 @@ function registryHandler(packages, tarballRoot) {
   };
 }
 
-async function openRegistry(pack, tarballRoot) {
+export async function openRegistry(pack, tarballRoot) {
   const server = createServer((request, response) => {
     registryHandler(packages, tarballRoot)(request, response).catch((error) => {
       if (!response.headersSent) response.writeHead(500, { 'content-type': 'text/plain' });
@@ -243,7 +246,13 @@ async function assertPackageDependency(consumerRoot, packageEntry, packageName) 
   return { path: realPackagePath, manifest };
 }
 
-async function installConsumer({ root, registryUrl, manager, lockDestination }) {
+export async function installConsumer({
+  root,
+  registryUrl,
+  manager,
+  lockDestination,
+  slidevVersion,
+}) {
   await mkdir(root, { recursive: true });
   await writeConsumerConfig(root, registryUrl);
   await writeFile(
@@ -254,7 +263,10 @@ async function installConsumer({ root, registryUrl, manager, lockDestination }) 
         packageManager: 'pnpm@12.3.4',
         private: true,
         type: 'module',
-        dependencies: { '@slidock/slidock': frameworkVersion },
+        dependencies: {
+          '@slidock/slidock': frameworkVersion,
+          ...(slidevVersion && { '@slidev/cli': slidevVersion, '@slidev/theme-default': '0.25.0' }),
+        },
       },
       null,
       2,
@@ -264,14 +276,12 @@ async function installConsumer({ root, registryUrl, manager, lockDestination }) 
     manager === 'npm'
       ? ['install', '--no-audit', '--no-fund', '--no-progress']
       : ['install', '--no-frozen-lockfile', '--no-color'];
-  const installed = await runChecked(
-    manager,
-    [...args, '--prefer-offline', ...(await configureInstallRetries(root, manager))],
-    {
-      cwd: root,
-      env: { ...process.env, npm_config_audit: 'false', npm_config_fund: 'false' },
-    },
-  );
+  args.push('--prefer-offline', ...(await configureInstallRetries(root, manager)));
+  const command = manager === 'npm' ? npmCommand(args) : [manager, args];
+  const installed = await runChecked(...command, {
+    cwd: root,
+    env: { ...process.env, npm_config_audit: 'false', npm_config_fund: 'false' },
+  });
   const lockName = manager === 'npm' ? 'package-lock.json' : 'pnpm-lock.yaml';
   const lockPath = join(root, lockName);
   const lock = await readFile(lockPath, 'utf8');
@@ -305,15 +315,9 @@ async function installConsumer({ root, registryUrl, manager, lockDestination }) 
   for (const internal of ['@slidock/protocol', '@slidock/slidev-adapter']) {
     assert(
       framework.manifest.dependencies[internal] === frameworkVersion,
-      `Framework runtime dependency ${internal} is not alpha-pinned`,
+      `Framework runtime dependency ${internal} is not pinned to ${frameworkVersion}`,
     );
   }
-  assert(
-    Object.keys(
-      JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).dependencies,
-    ).join() === '@slidock/slidock',
-    `${manager} consumer declared more than the single framework entry`,
-  );
   return {
     root,
     lockName,
@@ -536,7 +540,7 @@ async function verifyLifecycle({ manager, root, packageEntry, browserExecutable 
   const catalog = JSON.parse(await readFile(join(siteRoot, 'catalog.json'), 'utf8'));
   const manifest = JSON.parse(await readFile(join(siteRoot, 'manifest.json'), 'utf8'));
   assert(
-    (manifest.basePath ?? '/') === basePath,
+    manifest.basePath === basePath && manifest.staticRoutes?.kind === 'directory-index',
     `${manager} build manifest basePath should be ${basePath}`,
   );
   assert(
@@ -545,7 +549,8 @@ async function verifyLifecycle({ manager, root, packageEntry, browserExecutable 
   );
   assert(
     catalog.decks.every(
-      ({ entry, thumbnail }) => entry.startsWith(basePath) && thumbnail.src.startsWith(basePath),
+      ({ id, entry, thumbnail }) =>
+        entry === `${basePath}${id}/1/` && thumbnail.src.startsWith(basePath),
     ),
     `${manager} catalog navigation and thumbnail URLs must use ${basePath}`,
   );
@@ -602,7 +607,7 @@ async function verifyLifecycle({ manager, root, packageEntry, browserExecutable 
   );
   const previewResponses = {};
   try {
-    for (const relativePath of ['', ...initialIds.map((id) => `${id}/1`)]) {
+    for (const relativePath of ['', ...initialIds.map((id) => `${id}/1/`)]) {
       const routeUrl = new URL(relativePath, previewUrl);
       const response = await get(routeUrl);
       assert(
@@ -661,7 +666,7 @@ async function verifyLifecycle({ manager, root, packageEntry, browserExecutable 
             .locator('a.deck-card')
             .evaluateAll((anchors) => anchors.map((anchor) => anchor.getAttribute('href')));
           assert(
-            initialIds.every((id) => deckLinks.includes(`${basePath}${id}/1`)),
+            initialIds.every((id) => deckLinks.includes(`${basePath}${id}/1/`)),
             'custom home deck links did not include the configured basePath',
           );
           const expectedCatalogPath = `${basePath}catalog.json`;
@@ -695,7 +700,7 @@ async function verifyLifecycle({ manager, root, packageEntry, browserExecutable 
         });
         page.on('pageerror', (error) => browserErrors.push(`${deckId}: ${error.message}`));
         try {
-          const response = await page.goto(new URL(`${deckId}/1`, previewUrl).href, {
+          const response = await page.goto(new URL(`${deckId}/1/`, previewUrl).href, {
             waitUntil: 'domcontentloaded',
             timeout: 60_000,
           });

@@ -21,6 +21,7 @@ export function buildProtocol() {
     },
   );
   buildSync({
+    absWorkingDir: packageDirectory,
     entryPoints: [resolve(packageDirectory, 'src/bridge/deck-bridge.ts')],
     outfile: resolve(outputDirectory, 'deck-bridge.js'),
     bundle: true,

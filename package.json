@@ -54,6 +54,7 @@
     "preview:slidock": "node packages/slidock/scripts/serve.mjs packages/slidock/artifacts/official-themes/site 4174",
     "verify:slidock:dev": "node scripts/verify-dev-server.mjs",
     "pack:framework": "pnpm build:packages:if-needed && node scripts/pack-framework.mjs",
+    "verify:static-subpath": "pnpm build:packages:if-needed && pnpm build:slive-ui && node scripts/verify-static-subpath.mjs",
     "verify:packed-framework": "pnpm build:packages:if-needed && node scripts/verify-packed-framework.mjs",
     "verify:framework-frontend": "pnpm build:packages:if-needed && node scripts/verify-framework-frontend.mjs",
     "verify:pages": "node scripts/verify-pages-subpath.mjs && node scripts/verify-pages-dev.mjs",

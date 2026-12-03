@@ -1,5 +1,13 @@
 import { appendFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+
+export function npmCommand(args) {
+  if (process.platform === 'win32') {
+    const npmCli = join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js');
+    return [process.execPath, [npmCli, ...args]];
+  }
+  return ['npm', args];
+}
 
 // Retry individual registry requests so failed lifecycle scripts still fail immediately.
 export async function configureInstallRetries(directory, manager) {

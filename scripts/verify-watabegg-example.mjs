@@ -83,7 +83,7 @@ try {
   await page.keyboard.press('Enter');
   await page.waitForURL((url) => url.searchParams.get('clicks') === '1');
   await click.waitFor({ state: 'visible' });
-  check('theme Enter advances one click', new URL(page.url()).pathname === '/demo/2');
+  check('theme Enter advances one click', new URL(page.url()).pathname === '/demo/2/');
   await page.screenshot({ path: join(out, 'components.png'), animations: 'disabled' });
   await page.keyboard.press('Enter');
   await page.waitForURL((url) => url.searchParams.get('clicks') === '2');

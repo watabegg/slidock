@@ -151,9 +151,9 @@ try {
   const catalog = await catalogResponse.json();
   assert.equal(
     catalog.decks.find((deck) => deck.id === 'Apple Basic/demo').entry,
-    '/slides/Apple%20Basic/demo/1',
+    '/slides/Apple%20Basic/demo/1/',
   );
-  assert.equal(catalog.decks.find((deck) => deck.id === 'Default').entry, '/slides/Default/1');
+  assert.equal(catalog.decks.find((deck) => deck.id === 'Default').entry, '/slides/Default/1/');
   assert.equal(catalog.decks[0].thumbnail.src.startsWith('/slides/thumbnails/'), true);
   const thumbnail = await fetch(new URL(catalog.decks[0].thumbnail.src, server.url));
   assert.equal(thumbnail.status, 200);

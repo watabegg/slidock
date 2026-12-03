@@ -89,13 +89,20 @@ const count = ref(0);
       (group) => group.deckIds.includes('Group One/first') && group.deckIds.includes('second'),
     ),
   );
-  assert.equal(result.native.decks.length, 0);
-  assert.equal(result.native.unsupportedDecks.length, 3);
+  assert.equal(result.native.schemaVersion, 3);
+  assert.deepEqual(
+    result.native.decks.map(({ id, entry }) => ({ id, entry })),
+    ['other', 'second'].map((id) => ({ id, entry: `${basePath}${id}/1/` })),
+  );
+  assert.deepEqual(
+    result.native.unsupportedDecks.map(({ id }) => id),
+    ['Group One/first'],
+  );
   const manifest = JSON.parse(await readFile(join(result.output, 'manifest.json'), 'utf8'));
   assert.equal(manifest.basePath, basePath);
   assert(manifest.commonAssets.every((asset) => !asset.startsWith(basePath)));
   checks.push(
-    'Automatic Vue home, offline assets, two compatibility groups and Web-only native metadata build below a nested mount',
+    'Automatic Vue home, offline assets and two compatibility groups build below a nested mount with supported native decks',
   );
   server = createServer(result.output);
   await new Promise((accept) => server.listen(0, '127.0.0.1', accept));
@@ -125,7 +132,8 @@ const count = ref(0);
     const image = await fetch(`${origin}${deck.thumbnail.src}`);
     assert.equal(image.status, 200);
     assert.match(image.headers.get('content-type'), /^image\//);
-    const deepLink = deck.entry.replace(/\/1$/, '/2');
+    assert.ok(deck.entry.endsWith('/1/'));
+    const deepLink = deck.entry.replace(/\/1\/$/, '/2/');
     await page.goto(`${origin}${deepLink}`);
     await page.locator('.slidev-page[data-slidev-no="2"]').waitFor({ state: 'visible' });
     await page.reload();

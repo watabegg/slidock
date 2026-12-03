@@ -741,18 +741,21 @@ results.runs[mode] = { sameDeck, switching };
     ])
       s.frame.contentWindow.postMessage({ nativeState: { deckId: s.deckId, ...state } }, '*');
   });
+  const newestPath = isStatic ? '/3/' : '/3';
   await page.waitForFunction(
-    () =>
+    (expected) =>
       window.__nativePoc.frames.active.frame.contentWindow.__slidevLabNative.router.currentRoute
-        .value.path === '/3',
+        .value.path === expected,
+    newestPath,
   );
   await page.waitForTimeout(150);
   check(
     'out-of-order states settle newest revision',
     await page.evaluate(
-      () =>
+      (expected) =>
         window.__nativePoc.frames.active.frame.contentWindow.__slidevLabNative.router.currentRoute
-          .value.path === '/3',
+          .value.path === expected,
+      newestPath,
     ),
   );
   results.runs[mode].raceChecks = checks;

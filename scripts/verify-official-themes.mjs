@@ -51,9 +51,10 @@ try {
   assert.ok(
     await page.locator('.brand img').evaluate((image) => image.complete && image.naturalWidth > 0),
   );
-  assert.ok(
-    (await page.locator('link[rel="icon"]').getAttribute('href')).startsWith('data:image/svg+xml;'),
-  );
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'), '/favicon.svg');
+  const favicon = await fetch(origin + '/favicon.svg');
+  assert.equal(favicon.status, 200);
+  assert.match(favicon.headers.get('content-type'), /^image\/svg\+xml/u);
   await page.screenshot({ path: join(output, 'desktop.png'), fullPage: true });
   checks.push(
     'Five official samples appear under their own theme categories with real thumbnails and Slidock branding',
@@ -82,7 +83,7 @@ try {
     );
     await homeLink.evaluate((element) => element.blur());
     await page.screenshot({ path: join(output, `${sample.profile}.png`) });
-    await page.goto(`${origin}/${encodeURIComponent(category)}/example/${deck.pages}`);
+    await page.goto(`${origin}/${encodeURIComponent(category)}/example/${deck.pages}/`);
     await page
       .locator(`.slidev-page[data-slidev-no="${deck.pages}"]`)
       .waitFor({ state: 'visible' });

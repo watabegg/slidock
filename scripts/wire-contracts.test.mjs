@@ -21,6 +21,9 @@ for (const schemaVersion of [1, 2]) {
         return;
       }
       const result = validatePlayerDocument(fixture.document);
+      assert.equal(result.schemaVersion, schemaVersion);
+      assert.equal(result.protocolVersion, 1);
+      assert.equal(result.basePath, '/');
       assert.deepEqual(
         result.decks,
         fixture.document.decks.map(({ id, revision, entry, clickTotals, playback }) => ({
@@ -28,6 +31,7 @@ for (const schemaVersion of [1, 2]) {
           revision,
           entry,
           clickTotals,
+          routing: { kind: 'legacy-history' },
           ...(schemaVersion === 2
             ? { playback: { kind: playback.kind, parameter: playback.parameter } }
             : {}),

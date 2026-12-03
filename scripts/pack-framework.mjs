@@ -3,11 +3,15 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { npmCommand } from './consumer-install.mjs';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
-export const frameworkVersion = '0.1.0-alpha.1';
+export const frameworkVersion = JSON.parse(
+  await readFile(join(repository, 'packages/slidock/package.json'), 'utf8'),
+).version;
 export const packageNames = ['protocol', 'slidev-adapter', 'slidock'];
-const outputRoot = join(repository, 'artifacts/framework-v01/packed');
+export const frameworkArtifacts = join(repository, 'artifacts', `framework-${frameworkVersion}`);
+const outputRoot = join(frameworkArtifacts, 'packed');
 
 function runProcess(command, args, { cwd = repository } = {}) {
   return new Promise((accept, reject) => {
@@ -116,16 +120,17 @@ export async function packFramework(destination = outputRoot) {
   await mkdir(tarballRoot, { recursive: true });
 
   const packages = [];
+  const sourceVersions = {};
   for (const packageName of packageNames) {
     const sourceRoot = join(repository, 'packages', packageName);
     const sourceManifest = JSON.parse(await readFile(join(sourceRoot, 'package.json'), 'utf8'));
+    sourceVersions[sourceManifest.name] = sourceManifest.version;
     const stagePackage = join(stageRoot, packageName);
     assertPackPath(stagePackage);
     await mkdir(stagePackage, { recursive: true });
 
     const manifest = structuredClone(sourceManifest);
     delete manifest.private;
-    manifest.version = frameworkVersion;
     manifest.license = 'MIT';
     for (const dependencyType of [
       'dependencies',
@@ -135,7 +140,10 @@ export async function packFramework(destination = outputRoot) {
     ]) {
       for (const dependency of Object.keys(manifest[dependencyType] || {})) {
         if (dependency.startsWith('@slidock/'))
-          manifest[dependencyType][dependency] = frameworkVersion;
+          manifest[dependencyType][dependency] = manifest[dependencyType][dependency].replace(
+            /^workspace:/u,
+            '',
+          );
       }
     }
     assertReleaseManifest(manifest, manifest.name);
@@ -150,11 +158,14 @@ export async function packFramework(destination = outputRoot) {
       if (error.code !== 'ENOENT') throw error;
     }
 
-    const packed = await runProcess(
-      'npm',
-      ['pack', '--json', '--ignore-scripts', '--pack-destination', tarballRoot],
-      { cwd: stagePackage },
-    );
+    const command = npmCommand([
+      'pack',
+      '--json',
+      '--ignore-scripts',
+      '--pack-destination',
+      tarballRoot,
+    ]);
+    const packed = await runProcess(...command, { cwd: stagePackage });
     if (packed.code !== 0)
       throw new Error(`npm pack failed for ${manifest.name}: ${packed.stderr || packed.stdout}`);
     const [packInfo] = JSON.parse(packed.stdout);
@@ -202,15 +213,6 @@ export async function packFramework(destination = outputRoot) {
   for (const required of ['dist/node/index.js', 'dist/node/index.d.ts', 'src/frontend/index.ts']) {
     if (!frameworkFiles.has(required))
       throw new Error(`Framework package tarball is missing public entry ${required}`);
-  }
-  const sourceVersions = {};
-  for (const packageName of packageNames) {
-    const manifest = JSON.parse(
-      await readFile(join(repository, 'packages', packageName, 'package.json'), 'utf8'),
-    );
-    sourceVersions[manifest.name] = manifest.version;
-    if (manifest.version !== '0.1.0')
-      throw new Error(`${manifest.name} source version changed unexpectedly: ${manifest.version}`);
   }
   const releaseSetHash = createHash('sha256')
     .update(packages.map(({ name, sha256 }) => `${name}\0${sha256}`).join('\n'))

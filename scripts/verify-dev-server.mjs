@@ -141,7 +141,7 @@ try {
   await slide.evaluate(() => {
     window.hmrSentinel = 2;
   });
-  const oldThumb = await page.locator('a[href="/Default/demo/1"] img').getAttribute('src');
+  const oldThumb = await page.locator('a[href="/Default/demo/1/"] img').getAttribute('src');
   const oldImage = Buffer.from(
     await fetch(new URL(oldThumb, server.url)).then((response) => response.arrayBuffer()),
   );
@@ -159,12 +159,12 @@ try {
   );
   await until(
     async () =>
-      (await page.locator('a[href="/Default/demo/1"]').textContent()).includes('Updated deck'),
+      (await page.locator('a[href="/Default/demo/1/"]').textContent()).includes('Updated deck'),
     'home metadata update',
   );
   await until(
     async () =>
-      (await page.locator('a[href="/Default/demo/1"] img').getAttribute('src')) !== oldThumb,
+      (await page.locator('a[href="/Default/demo/1/"] img').getAttribute('src')) !== oldThumb,
     'thumbnail revision update',
   );
   checks.push(
@@ -175,7 +175,7 @@ try {
     await page.getByRole('button', { name: 'Default', exact: true }).getAttribute('aria-pressed'),
     'true',
   );
-  const newThumb = await page.locator('a[href="/Default/demo/1"] img').getAttribute('src');
+  const newThumb = await page.locator('a[href="/Default/demo/1/"] img').getAttribute('src');
   const newImage = Buffer.from(
     await fetch(new URL(newThumb, server.url)).then((response) => response.arrayBuffer()),
   );
@@ -202,14 +202,15 @@ try {
   );
   await until(
     async () =>
-      (await page.locator('a[href="/Default/demo/1"]').textContent()).includes('Recovered deck'),
+      (await page.locator('a[href="/Default/demo/1/"]').textContent()).includes('Recovered deck'),
     'syntax error recovery',
   );
   await page.locator('vite-error-overlay').waitFor({ state: 'detached' });
   for (const n of [1, 2, 3])
     await writeFile(source, markdown(`Rapid ${n}`, `Final ${n}`, '\n---\n\n# Added slide\n'));
   await until(
-    async () => (await page.locator('a[href="/Default/demo/1"]').textContent()).includes('Rapid 3'),
+    async () =>
+      (await page.locator('a[href="/Default/demo/1/"]').textContent()).includes('Rapid 3'),
     'latest rapid save',
   );
   await until(
@@ -223,7 +224,7 @@ try {
   const appleEntry = (
     await fetch(new URL('catalog.json', server.url)).then((response) => response.json())
   ).decks.find((deck) => deck.id === 'Apple Basic/demo').entry;
-  assert.equal(appleEntry, '/Apple%20Basic/demo/1');
+  assert.equal(appleEntry, '/Apple%20Basic/demo/1/');
   const appleResponse = await slide.goto(`${server.url}Apple%20Basic/demo/2`);
   try {
     await slide

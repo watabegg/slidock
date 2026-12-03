@@ -141,7 +141,9 @@ try {
   ]);
   await cli('slive', ['doctor', '--output-config', config]);
   const runtime = JSON.parse(await readFile(config, 'utf8'));
-  assert.equal(runtime.schemaVersion, 1);
+  assert.equal(runtime.schemaVersion, 2);
+  assert.equal(runtime.viewerBasePath, '/');
+  assert.equal(runtime.decks[0].routing.kind, 'directory-index');
   assert.ok(runtime.siteRoot.includes(`${sep}versions${sep}`));
   server = spawn(
     join(install, 'node_modules/.bin/slidock'),

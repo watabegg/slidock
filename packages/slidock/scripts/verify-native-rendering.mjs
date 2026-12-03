@@ -9,6 +9,7 @@ await mkdir(output, { recursive: true });
 const bridge = await readFile('apps/slive/dist/deck-bridge.js', 'utf8');
 const manifest = JSON.parse(await readFile(site + '/native-player.json', 'utf8'));
 const deck = manifest.decks[0];
+const staticPlayback = manifest.schemaVersion === 3;
 const server = createServer(site);
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const origin = 'http://127.0.0.1:' + server.address().port;
@@ -34,19 +35,24 @@ try {
             if(e.data.nativeRendered)window.rendered=e.data.nativeRendered;
           });
           window.advance=()=>{state={...state,page:2,sessionRevision:2};send();};
-          document.querySelector('iframe').src=${JSON.stringify(origin + deck.entry + '?nativeProtocol=1&nativeMount=qa&nativeParentOrigin=' + encodeURIComponent(origin))};
+          document.querySelector('iframe').src=${JSON.stringify(origin + deck.entry + '?clicks=0&embedded=true&nativeProtocol=1&nativeMount=qa&nativeParentOrigin=' + encodeURIComponent(origin))};
           </script>`,
         }),
       );
-      // Exercise the current local bridge against the real built Slidev fixture.
-      await page.route(origin + deck.entry + '?nativeProtocol=*', async (route) => {
-        const response = await route.fetch();
-        const html = await response.text();
-        await route.fulfill({
-          response,
-          body: html.replace('<head>', '<head><script>' + bridge + '</script>'),
-        });
-      });
+      // Legacy fixtures have no static bootstrap. Static playback uses its shipped bridge.
+      if (!staticPlayback) {
+        await page.route(
+          origin + deck.entry + '?clicks=0&embedded=true&nativeProtocol=*',
+          async (route) => {
+            const response = await route.fetch();
+            const html = await response.text();
+            await route.fulfill({
+              response,
+              body: html.replace('<head>', '<head><script>' + bridge + '</script>'),
+            });
+          },
+        );
+      }
       await page.goto(origin + '/__rendering');
       await page.waitForFunction(() => window.rendered?.page === 1);
       const frame = page.frames()[1];
