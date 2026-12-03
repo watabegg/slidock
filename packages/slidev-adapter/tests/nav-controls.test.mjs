@@ -42,7 +42,9 @@ for (const directory of ['../../..', '../../../examples/slidev52']) {
     ]) {
       assert.throws(
         () => patchNavControls({ code: source, id, clientRoot, clientVersion, homeLink }),
-        { message: `Slidev ${clientVersion} NavControls signature changed: ${id}` },
+        {
+          message: `Slidev ${clientVersion} NavControls signature changed: ${id.replaceAll('\\', '/')}`,
+        },
       );
     }
   });
