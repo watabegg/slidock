@@ -67,7 +67,13 @@ test('player document validation preserves v1 copies and tolerates unknown field
   });
   const validated = validatePlayerDocument(document);
 
-  assert.deepEqual(validated, { decks: [validDeck], unsupportedDecks: [] });
+  assert.deepEqual(validated, {
+    schemaVersion: 1,
+    protocolVersion: 1,
+    basePath: '/',
+    decks: [{ ...validDeck, routing: { kind: 'legacy-history' } }],
+    unsupportedDecks: [],
+  });
   assert.notEqual(validated.decks[0], document.decks[0]);
   assert.notEqual(validated.decks[0].clickTotals, document.decks[0].clickTotals);
 });
@@ -91,16 +97,21 @@ test('player document v2 requires revision-query playback on every supported dec
   });
 
   assert.deepEqual(validatePlayerDocument(document), {
+    schemaVersion: 2,
+    protocolVersion: 1,
+    basePath: '/',
     decks: [
       {
         ...validDeck,
         playback: { kind: 'revision-query', parameter: 'revision' },
+        routing: { kind: 'legacy-history' },
       },
       {
         ...validDeck,
         id: 'course/topic-2',
         entry: '/course/topic-2/1',
         playback: { kind: 'revision-query', parameter: 'revision' },
+        routing: { kind: 'legacy-history' },
       },
     ],
     unsupportedDecks: [],
@@ -109,8 +120,8 @@ test('player document v2 requires revision-query playback on every supported dec
 
 test('player document validation rejects unsupported versions and malformed wire fields', () => {
   assert.throws(
-    () => validatePlayerDocument(validPlayerDocument({ schemaVersion: 3 })),
-    /native-player\.json schemaVersion must be 1 or 2/u,
+    () => validatePlayerDocument(validPlayerDocument({ schemaVersion: 4 })),
+    /native-player\.json schemaVersion must be 1, 2, or 3/u,
   );
   assert.throws(
     () => validatePlayerDocument(validPlayerDocumentV2({ decks: [] })),
