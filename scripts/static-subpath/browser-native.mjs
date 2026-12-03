@@ -27,6 +27,8 @@ export async function assertNativePlayback(page, parentOrigin, origin, native, r
         onResyncOutcome: (outcome) => outcomes.push(outcome.result),
         onError: (error) => errors.push(error),
       });
+      // Slive starts loading an audience frame only once its window is actually shown.
+      controller.setAudienceVisible(true);
       window.playback = { controller, reports, outcomes, errors, messages };
       addEventListener('message', (event) => {
         if (event.origin === origin) messages.push(event.data);

@@ -221,6 +221,7 @@ jobs:
       - run: npm install --global pnpm@12.3.4
       - run: pnpm install --frozen-lockfile
       - run: pnpm browser:install
+      - run: pnpm --filter @slidock/protocol build
       - run: pnpm --filter @slidock/slidev-adapter test
       - run: pnpm verify:static-subpath
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
