@@ -439,3 +439,12 @@ audience ウィンドウが実表示状態（`actual.visible === true`）であ�
 Windows の static build において、`pathe` が返す `/` 区切りの `roots` と `node:path.resolve` が返す `\` 区切りの `deckRoot` の不一致により plain deck の正規化置換が外れ、同条件のデッキが別グループへ分割される問題を修正するため、compile 契約および比較キーのパス区切り文字を `/` に統一した。一方で、実ファイルシステム上の存在確認には native path を維持し、既存の `rootSensitiveInputs` および `packageContext` ポリシーを変更しない方針を採用した。全パスの小文字化やドライブ文字の削除、任意の設定文字列の書き換えは行わず、異なるインストール場所間での完全な group ID 一致も導入していない。
 
 なお、報告されている白画面およびルーター未起動の直接原因は提供証跡からは特定できておらず、Windows 実機でのビルドおよびブラウザ実行も未検証であるため、本修正をもって全体の問題が解決したとは判断していない。ルーター起動不具合については推測による製品コードの変更は行わず、原因特定に向けた診断ログの追加にとどめている。
+
+### 47.1 CI 直接原因の確定と Slidev 52/53 系・チャンクガードの実装
+
+前の段落で記述した調査段階の不確実性は、提供された CI 証跡（`ci2/53.0.0-slides/browser.json` の `TypeError: (intermediate value).glob is not a function` および `main-BpS2U6p6-*.js` 内の `C:/...` 残存 `import.meta.glob`、入力 `C:`・出力 `D:` の構成）の検査により解消された。
+
+- **入力ボリューム検証と 53 系フォールバック**: `packages/slidev-adapter/src/import-glob.ts` にて `selectSlidevUserRoot` を導入し、入力ルート群（`userRoot`、`options.roots`、`clientRoot`）が同一の Windows ボリュームまたは UNC 共有にない場合は早期に失敗させる。53 系では出力先が到達可能なら従来の `workDir/cache/...` と Vite `root` を維持し、別ドライブ時のみ元デッキの `node_modules/.slidev/virtual` へフォールバックする。`dev-worker.ts` にも同じ入力ボリューム事前検査を追加した。
+- **52.15.2 系のバージョン差異と Vite `root` 整合**: 52.15.2 系は物理プロキシではなくインライン仮想モジュールで `base: '/'` の相対 `import.meta.glob` を出力するため、同一ドライブであっても `userRoot` と Vite `root` の不一致が問題となっていた。このため Windows の 52 系ではグラフ内の全デッキで Vite `root` と一致する共有 `userRoot`（同一ドライブは `workDir/vite-root`、別ドライブは元デッキの `node_modules/.slidev/slidock/<SHA256先頭16桁>`）を使用する。
+- **出力チャンクガードと既存契約の保持**: `packages/slidock/src/node/internal/bundle-guards.mjs` を `graph.mjs` と `empty.mjs` に組み込み、`generateBundle`（`post`）で生成 JS チャンク内の残存 `import.meta.glob` をテキスト検査して拒否する。コンパイル・グループ契約の計算順序や Linux および Windows 53 系同一ドライブの配置は変更していない。
+- **未検証の制約**: Linux での `pnpm check`、`verify:static-subpath`、および過去 CI バンドルに対するガード検証は完了したが、Windows 実機での `C:`/`D:` ビルド、ブラウザ検証、およびネイティブ/WebView 受入テストは未実行である。

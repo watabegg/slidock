@@ -6,6 +6,7 @@ import type { SlidevParseSync } from './inspect-deck.js';
 import { normalizeModulePath } from './paths.js';
 
 export { normalizeModulePath } from './paths.js';
+export { selectSlidevUserRoot, slidevBuildPaths } from './import-glob.js';
 
 export const supportedVersions = new Set(['52.15.2', '53.0.0']);
 

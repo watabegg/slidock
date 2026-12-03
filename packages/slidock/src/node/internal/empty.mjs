@@ -6,6 +6,7 @@ import { gzipSync } from 'node:zlib';
 import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
 import { injectHomeConfig, injectSiteBase } from './home-config.mjs';
 import { normalizeBasePath } from './base-path.mjs';
+import { untransformedGlobGuard } from './bundle-guards.mjs';
 import {
   nativePlayerDocument,
   publicRouting,
@@ -61,7 +62,7 @@ export async function buildEmptyCollection(job) {
     base: basePath,
     cacheDir: join(workDir, 'vite-cache'),
     publicDir: false,
-    plugins: [frontendEntryPlugin, vue()],
+    plugins: [frontendEntryPlugin, vue(), untransformedGlobGuard()],
     build: { outDir: site, emptyOutDir: true, target: 'esnext', cssCodeSplit: true },
     define: { __VUE_PROD_DEVTOOLS__: false },
     resolve: { alias: [{ find: /^vue$/, replacement: resolveFrontendVue(job.frontendEntry) }] },

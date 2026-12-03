@@ -1,7 +1,7 @@
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Server } from 'node:http';
-import { resolveRuntime } from './runtime.js';
+import { resolveRuntime, selectSlidevUserRoot } from './runtime.js';
 import { patchNavControls } from './nav-controls.js';
 import { patchThumbnailScale } from './thumbnail.js';
 import {
@@ -25,6 +25,7 @@ const { watch } = await import(pathToFileURL(cliRequire.resolve('chokidar')).hre
 if (typeof api.createServer !== 'function')
   throw new Error('Slidev createServer API is unavailable');
 type Options = Parameters<typeof compileContract>[0] & {
+  userRoot: string;
   utils: { indexHtml: string };
   data: Parameters<typeof compileContract>[0]['data'] & {
     headmatter: { defaults?: Record<string, unknown> };
@@ -54,6 +55,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let restarting = Promise.resolve();
 async function start() {
   const options = (await api.resolveOptions(entryOptions, 'dev')) as Options;
+  selectSlidevUserRoot(options);
   let data = options.data;
   // Slidev serves this HTML directly, bypassing Vite's transformIndexHtml hooks.
   let indexHtml = options.utils.indexHtml;

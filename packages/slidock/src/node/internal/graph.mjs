@@ -20,10 +20,12 @@ import {
   publicFrontmatter,
 } from './catalog.mjs';
 import { compileContract, stableJson } from './profile-contract.mjs';
+import { untransformedGlobGuard } from './bundle-guards.mjs';
 import {
   loadSlidevParser,
   normalizeModulePath,
   resolveRuntime,
+  slidevBuildPaths,
 } from '@slidock/slidev-adapter/runtime';
 import { nativePlayerManifest } from '@slidock/slidev-adapter/native-manifest';
 import {
@@ -64,6 +66,7 @@ export async function buildGraph(job, buildProfiles) {
   const syncBootstrap = job.bootstrap !== 'tla';
   const artifactRoot = workDir;
   const outDir = join(workDir, 'site');
+  let viteRoot = join(workDir, 'vite-root');
   const {
     cliRequire,
     cliVersion,
@@ -110,10 +113,18 @@ export async function buildGraph(job, buildProfiles) {
     }
     const frontmatter = publicFrontmatter(options.data.headmatter);
     for (const slide of options.data.slides) stripPrivateSlideData(slide);
-    // Slidev writes generated import-glob modules below userRoot. Keep them in the build workspace.
-    options.userRoot = normalizeModulePath(
+    const paths = slidevBuildPaths(
+      options,
+      cliVersion,
       join(artifactRoot, 'cache', isStatic ? String(decks.length) : id),
+      viteRoot,
     );
+    if (decks.length && paths.viteRoot !== viteRoot)
+      throw new Error(
+        'Slidev import.meta.glob requires all decks in a shared build on the same drive',
+      );
+    options.userRoot = paths.userRoot;
+    viteRoot = paths.viteRoot;
     await mkdir(options.userRoot, { recursive: true });
     const plugins = (await ViteSlidevPlugin(options)).flat(Infinity).filter(Boolean);
     const sourceIds = new Set(
@@ -361,7 +372,6 @@ else {`
   } catch {
     vueEntry = resolveFrontendVue(frontendEntry);
   }
-  const viteRoot = join(workDir, 'vite-root');
   await mkdir(workDir, { recursive: true });
   await mkdir(viteRoot, { recursive: true });
   await writeFile(join(viteRoot, 'index.html'), html);
@@ -371,7 +381,14 @@ else {`
     cacheDir: join(workDir, 'vite-cache'),
     base: assetBase,
     publicDir: false,
-    plugins: [frontendEntryPlugin, adapter, ...scoped, ...common, graphPlugin],
+    plugins: [
+      frontendEntryPlugin,
+      adapter,
+      ...scoped,
+      ...common,
+      graphPlugin,
+      untransformedGlobGuard(),
+    ],
     build: { outDir, emptyOutDir: true, target: 'esnext', cssCodeSplit: true },
     define: { __VUE_PROD_DEVTOOLS__: false },
     resolve: { alias: [{ find: /^vue$/, replacement: vueEntry }] },

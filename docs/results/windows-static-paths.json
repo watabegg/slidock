@@ -1,8 +1,8 @@
 {
   "date": "2026-12-03",
-  "baseCommit": "9623ae6",
-  "scope": "Windows static compatibility fingerprint and router startup investigation",
-  "status": "partial-router-startup-unresolved",
+  "baseCommit": "49bdd9a",
+  "scope": "Windows static compatibility paths and cross-drive Slidev import glob workspaces",
+  "status": "fixed-linux-verified-windows-unverified",
   "environment": {
     "os": "Linux",
     "node": "24.22.1",
@@ -17,134 +17,359 @@
     "after": "normalize compile roots, clientRoot, native comparison key and package context sentinel to forward slashes"
   },
   "routerStartup": {
-    "cause": "unresolved",
-    "windowsExecution": "not run",
-    "missingEvidence": [
-      "actual Windows generated JavaScript and module IDs",
-      "handled startup console errors"
-    ],
-    "diagnosticsAdded": [
-      "browser.json.consoleErrors",
-      "browser.json.routes[].diagnostics"
-    ]
+    "cause": "confirmed: cross-drive generated glob base leaves import.meta.glob untransformed in the Windows bundle",
+    "evidence": "/home/watabegg/slidock/artifacts/winfix/ci2/53.0.0-slides/browser.json",
+    "error": "Slidock startup failed TypeError: (intermediate value).glob is not a function",
+    "bundle": "site/_profiles/g-31236fb53f620359/assets/main-BpS2U6p6-*.js",
+    "windowsExecution": "not run after this fix",
+    "versions": {
+      "53.0.0": "physical import-glob proxy under userRoot/node_modules/.slidev/virtual; use original deck userRoot when build workspace cannot address input drive",
+      "52.15.2": "inline virtual glob with base:/; on Windows align all deck userRoots and Vite root, relocate root below original deck node_modules/.slidev/slidock/<workspace-hash> for cross-drive output"
+    },
+    "mixedInputVolumes": "fail before creating Slidev plugins/server with input paths and move-to-one-drive guidance",
+    "bundleGuard": "post-ordered generateBundle rejects residual import.meta.glob/globEager in every generated JS chunk before write; graph, profiles and empty builds covered",
+    "dev": "original userRoot retained; mixed input volume validation added",
+    "linuxCompatibility": "placement and compile/group-ID algorithm unchanged; same group memberships and shared asset counts as previous six-case Linux matrix; fixed-install byte-for-byte equality not measured"
   },
   "verification": [
     {
-      "command": "pnpm --filter @slidock/slidev-adapter test",
+      "command": "pnpm check",
       "exitCode": 0,
-      "pass": 27,
+      "tests": 721,
+      "pass": 710,
+      "skip": 11,
       "fail": 0,
-      "log": "artifacts/winfix/adapter-test.log"
+      "boundaryViolations": 0,
+      "migrationExceptions": 0,
+      "log": "artifacts/winfix/phase2/check.log"
     },
     {
       "command": "pnpm --filter @slidock/slidock test",
-      "env": {
-        "SLIDOCK_PACKAGES_BUILT": "1"
-      },
       "exitCode": 0,
-      "pass": 95,
-      "fail": 0,
-      "log": "artifacts/winfix/slidock-test-final.log"
+      "execution": "as a child command within pnpm check",
+      "log": "artifacts/winfix/phase2/check.log",
+      "pass": 97,
+      "fail": 0
+    },
+    {
+      "command": "pnpm --filter @slidock/slidev-adapter test",
+      "exitCode": 0,
+      "execution": "as a child command within pnpm check",
+      "log": "artifacts/winfix/phase2/check.log",
+      "pass": 33,
+      "fail": 0
     },
     {
       "command": "pnpm lint",
       "exitCode": 0,
-      "log": "artifacts/winfix/lint-final.log"
+      "execution": "as a child command within pnpm check",
+      "log": "artifacts/winfix/phase2/check.log"
     },
     {
       "command": "pnpm format:check",
       "exitCode": 0,
-      "initialExitCode": 1,
-      "initialFailure": "one newly added Windows test needed formatting; corrected with oxfmt",
-      "log": "artifacts/winfix/format-check-final.log"
+      "execution": "as a child command within pnpm check",
+      "log": "artifacts/winfix/phase2/check.log"
     },
     {
       "command": "pnpm typecheck",
-      "env": {
-        "SLIDOCK_PACKAGES_BUILT": "1"
-      },
       "exitCode": 0,
-      "log": "artifacts/winfix/typecheck-final.log"
-    },
-    {
-      "command": "pnpm check",
-      "env": {
-        "SLIDOCK_PACKAGES_BUILT": "1"
-      },
-      "exitCode": 0,
-      "note": "completed before the extra Windows profile test was included in the slidock glob; full slidock tests rerun afterward",
-      "log": "artifacts/winfix/check.log"
+      "execution": "as a child command within pnpm check",
+      "log": "artifacts/winfix/phase2/check.log"
     },
     {
       "command": "pnpm verify:static-subpath",
       "env": {
-        "SLIDOCK_STATIC_EVIDENCE": "artifacts/winfix/final-static",
-        "SLIDOCK_PACKAGES_BUILT": "1"
+        "SLIDOCK_PACKAGES_BUILT": "1",
+        "SLIDOCK_STATIC_EVIDENCE": "artifacts/winfix/phase2/static"
       },
-      "log": "artifacts/winfix/static-final.log",
       "exitCode": 0,
+      "log": "artifacts/winfix/phase2/static.log",
       "matrix": [
         {
           "key": "52.15.2-repo-slides",
           "status": "passed",
           "routes": 8,
-          "native": true
+          "native": true,
+          "groups": [
+            [
+              "disabled"
+            ],
+            [
+              "topic/deep",
+              "welcome"
+            ]
+          ],
+          "sharedAssets": 121
         },
         {
           "key": "52.15.2-root",
           "status": "passed",
           "routes": 8,
-          "native": true
+          "native": true,
+          "groups": [
+            [
+              "disabled"
+            ],
+            [
+              "topic/deep",
+              "welcome"
+            ]
+          ],
+          "sharedAssets": 121
         },
         {
           "key": "52.15.2-slides",
           "status": "passed",
           "routes": 8,
-          "native": true
+          "native": true,
+          "groups": [
+            [
+              "disabled"
+            ],
+            [
+              "topic/deep",
+              "welcome"
+            ]
+          ],
+          "sharedAssets": 121
         },
         {
           "key": "53.0.0-repo-slides",
           "status": "passed",
           "routes": 8,
-          "native": true
+          "native": true,
+          "groups": [
+            [
+              "disabled"
+            ],
+            [
+              "topic/deep",
+              "welcome"
+            ]
+          ],
+          "sharedAssets": 121
         },
         {
           "key": "53.0.0-root",
           "status": "passed",
           "routes": 8,
-          "native": true
+          "native": true,
+          "groups": [
+            [
+              "disabled"
+            ],
+            [
+              "topic/deep",
+              "welcome"
+            ]
+          ],
+          "sharedAssets": 121
         },
         {
           "key": "53.0.0-slides",
           "status": "passed",
           "routes": 8,
-          "native": true
+          "native": true,
+          "groups": [
+            [
+              "disabled"
+            ],
+            [
+              "topic/deep",
+              "welcome"
+            ]
+          ],
+          "sharedAssets": 121
+        }
+      ],
+      "additionalChecks": [
+        "legacy",
+        "collision preserves existing output",
+        "four-page fixture",
+        "empty collection"
+      ],
+      "comparisonToPreviousLinuxMatrix": [
+        {
+          "key": "52.15.2-repo-slides",
+          "sameGroupMemberships": true,
+          "oldSharedAssets": 121,
+          "newSharedAssets": 121
+        },
+        {
+          "key": "52.15.2-root",
+          "sameGroupMemberships": true,
+          "oldSharedAssets": 121,
+          "newSharedAssets": 121
+        },
+        {
+          "key": "52.15.2-slides",
+          "sameGroupMemberships": true,
+          "oldSharedAssets": 121,
+          "newSharedAssets": 121
+        },
+        {
+          "key": "53.0.0-repo-slides",
+          "sameGroupMemberships": true,
+          "oldSharedAssets": 121,
+          "newSharedAssets": 121
+        },
+        {
+          "key": "53.0.0-root",
+          "sameGroupMemberships": true,
+          "oldSharedAssets": 121,
+          "newSharedAssets": 121
+        },
+        {
+          "key": "53.0.0-slides",
+          "sameGroupMemberships": true,
+          "oldSharedAssets": 121,
+          "newSharedAssets": 121
         }
       ]
     },
     {
-      "command": "node --test artifacts/winfix/before-windows-profile.test.mjs",
-      "exitCode": 1,
-      "expectedFailure": true,
-      "failure": "old implementation keeps different plain deck roots in SHA256",
-      "log": "artifacts/winfix/before-windows-profile.log"
-    },
-    {
-      "command": "node artifacts/winfix/verify-isolated.mjs",
+      "command": "node artifacts/winfix/phase2/check-ci-bundle.mjs",
       "exitCode": 0,
-      "groups": 3,
-      "routePass": 8,
-      "routeFail": 0,
-      "fileCount": 237,
-      "sharedAssets": 176,
-      "evidence": "artifacts/winfix/isolated-browser.json",
-      "note": "workspace pnpm dependencies; copied static fixture; group count alone did not reproduce Windows startup failure on Linux"
+      "result": "original failing Windows CI bundle rejected by guard",
+      "log": "artifacts/winfix/phase2/ci-bundle-guard.log"
     }
   ],
   "unverified": [
-    "Windows runner build and browser playback after patch",
-    "direct cause of router startup failure",
-    "actual Windows module identity, drive casing and physical path resolution"
+    "Windows actual C:/D: consumer build and browser playback with 52.15.2 and 53.0.0 after fix",
+    "Windows same-drive 52.15.2 Vite-root alignment and .slidev filesystem/cache behavior",
+    "Windows native application / WebView2 playback",
+    "fixed-install Linux byte-for-byte bundle comparison"
   ],
-  "report": "/home/watabegg/slidock/artifacts/winfix/report.md"
+  "report": "/home/watabegg/slidock/artifacts/winfix/report2.md",
+  "previousInvestigation": {
+    "baseCommit": "9623ae6",
+    "status": "partial-router-startup-unresolved",
+    "routerStartup": {
+      "cause": "unresolved",
+      "windowsExecution": "not run",
+      "missingEvidence": [
+        "actual Windows generated JavaScript and module IDs",
+        "handled startup console errors"
+      ],
+      "diagnosticsAdded": [
+        "browser.json.consoleErrors",
+        "browser.json.routes[].diagnostics"
+      ]
+    },
+    "verification": [
+      {
+        "command": "pnpm --filter @slidock/slidev-adapter test",
+        "exitCode": 0,
+        "pass": 27,
+        "fail": 0,
+        "log": "artifacts/winfix/adapter-test.log"
+      },
+      {
+        "command": "pnpm --filter @slidock/slidock test",
+        "env": {
+          "SLIDOCK_PACKAGES_BUILT": "1"
+        },
+        "exitCode": 0,
+        "pass": 95,
+        "fail": 0,
+        "log": "artifacts/winfix/slidock-test-final.log"
+      },
+      {
+        "command": "pnpm lint",
+        "exitCode": 0,
+        "log": "artifacts/winfix/lint-final.log"
+      },
+      {
+        "command": "pnpm format:check",
+        "exitCode": 0,
+        "initialExitCode": 1,
+        "initialFailure": "one newly added Windows test needed formatting; corrected with oxfmt",
+        "log": "artifacts/winfix/format-check-final.log"
+      },
+      {
+        "command": "pnpm typecheck",
+        "env": {
+          "SLIDOCK_PACKAGES_BUILT": "1"
+        },
+        "exitCode": 0,
+        "log": "artifacts/winfix/typecheck-final.log"
+      },
+      {
+        "command": "pnpm check",
+        "env": {
+          "SLIDOCK_PACKAGES_BUILT": "1"
+        },
+        "exitCode": 0,
+        "note": "completed before the extra Windows profile test was included in the slidock glob; full slidock tests rerun afterward",
+        "log": "artifacts/winfix/check.log"
+      },
+      {
+        "command": "pnpm verify:static-subpath",
+        "env": {
+          "SLIDOCK_STATIC_EVIDENCE": "artifacts/winfix/final-static",
+          "SLIDOCK_PACKAGES_BUILT": "1"
+        },
+        "log": "artifacts/winfix/static-final.log",
+        "exitCode": 0,
+        "matrix": [
+          {
+            "key": "52.15.2-repo-slides",
+            "status": "passed",
+            "routes": 8,
+            "native": true
+          },
+          {
+            "key": "52.15.2-root",
+            "status": "passed",
+            "routes": 8,
+            "native": true
+          },
+          {
+            "key": "52.15.2-slides",
+            "status": "passed",
+            "routes": 8,
+            "native": true
+          },
+          {
+            "key": "53.0.0-repo-slides",
+            "status": "passed",
+            "routes": 8,
+            "native": true
+          },
+          {
+            "key": "53.0.0-root",
+            "status": "passed",
+            "routes": 8,
+            "native": true
+          },
+          {
+            "key": "53.0.0-slides",
+            "status": "passed",
+            "routes": 8,
+            "native": true
+          }
+        ]
+      },
+      {
+        "command": "node --test artifacts/winfix/before-windows-profile.test.mjs",
+        "exitCode": 1,
+        "expectedFailure": true,
+        "failure": "old implementation keeps different plain deck roots in SHA256",
+        "log": "artifacts/winfix/before-windows-profile.log"
+      },
+      {
+        "command": "node artifacts/winfix/verify-isolated.mjs",
+        "exitCode": 0,
+        "groups": 3,
+        "routePass": 8,
+        "routeFail": 0,
+        "fileCount": 237,
+        "sharedAssets": 176,
+        "evidence": "artifacts/winfix/isolated-browser.json",
+        "note": "workspace pnpm dependencies; copied static fixture; group count alone did not reproduce Windows startup failure on Linux"
+      }
+    ],
+    "report": "/home/watabegg/slidock/artifacts/winfix/report.md"
+  }
 }
