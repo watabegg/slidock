@@ -396,3 +396,9 @@ Node 側では、ノンブロッキング取得の競合時に `CONFIG_LOCKED` �
 GitHub Actions「Slive installers」の失敗（Linux での fixture ビルド時の Chromium 欠損、Windows での `D:\...` テーマパスによる Slidev resolver 失敗）に対し、`.github/workflows/slive-installers.yml` へ Chromium を追加するのではなく、インストーラー生成に必要な `@slidock/protocol`、`@slidock/slidock`（`build:client`）、`build:slive-ui` の 3 ステップのみを実行する最小構成へ改めた。`docs/DECISIONS.md` 第 38 節の「サンプルデッキ・Node.js/CLI を同梱しない」方針および `tauri.conf.json`（`bundle.resources` なし）と整合しており、不要な fixture ビルドと `pnpm slive:prepare` の実行を外した。あわせて、`@slidev/cli`（52.15.2 / 53.0.0）の resolver 仕様に合わせて `packages/slidev-adapter/src/runtime.ts` の `resolveOptions` ラッパーで `theme` を `/` 区切りへ正規化し、`static-runtime.ts` や `graph.mjs` 等で Vite ID とネイティブパスの不一致および生成 `import` / 相対アセットパスを `/` へ統一した。
 
 検証結果の詳細は [installer-ci-fix.json](results/installer-ci-fix.json) に記録している。Linux 環境での `pnpm check`（520 pass / 11 skipped / 0 fail）、`slidev-adapter`（21 pass）、`slidock`（88 pass）、Rust non-desktop テスト（68 pass / 1 ignored）、および最小 UI ビルドの 9 ファイル出力を確認した一方、Windows 実機での MSVC / WebView2 / NSIS ビルドと実行、Linux SDK あり環境での `deb` / `AppImage` 生成、GitHub Runner でのキャッシュ・artifact・draft release、および Windows 上での実 npm framework static build は未検証である。
+
+## 42. 実表示確認までの読み込み延期（2026-12-03）
+
+audience ウィンドウが実表示状態（`actual.visible === true`）であると確認されるまで、`frame-controller` はフレームのナビゲーションと描画待機タイマーの開始を延期し、非表示中は検証済みの最新状態のみを保持する設計を採用した。また、読み込み途中で非表示になった場合は未コミットの `loading` 状態および準備・再同期処理を取り消し、次回の表示時に最新状態から新しい mount として再開する一方、すでに描画済みの `ready` 状態は保持する。
+
+この判断は、非表示 WebKit で `requestAnimationFrame` が停止している間にホスト側の 15 秒期限が消費されて `failed` に固定化される問題を、OS 側の実際の表示確認を起点に読み込みを開始することで根本的に回避するためである。同時に、表示中に発生した本来のエラーやタイムアウトに対しては D5 の明示的再試行を維持し、際限ない自動再試行や Rust / bridge 側の構造変更を避けることで既存の安定性と操作転送ガード（C1）を保っている。

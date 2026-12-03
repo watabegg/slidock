@@ -107,6 +107,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
   declare standby: NativeFrameSlot | null;
   declare latest: NativeSession | null;
   private readonly role: NativeFrameRole;
+  private audienceVisible = false;
   private attemptId = 0;
   private mountId = 0;
   private capturePointer = false;
@@ -347,11 +348,31 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     if (target?.attempt?.phase === 'failed') this.reload();
   }
 
+  setAudienceVisible(visible: boolean): void {
+    if (this.preview || this.role !== 'audience' || visible === this.audienceVisible) return;
+    this.audienceVisible = visible;
+    if (visible) {
+      if (this.latest) this.update(this.latest);
+      return;
+    }
+    this.discardResync();
+    this.discardPreparation();
+    // Unmapped WebKit views can stop rAF while both render deadlines keep
+    // advancing. Start unfinished work afresh only after the window is shown.
+    for (const slot of [this.active, this.standby]) {
+      if (slot?.attempt?.phase === 'loading') this.clearSlot(slot);
+    }
+  }
+
   reload(): void {
     if (!this.latest) return;
     this.discardResync();
     this.discardPreparation();
     const target = this.sessionSlot(this.latest) ?? this.active;
+    if (this.role === 'audience' && !this.audienceVisible) {
+      this.clearSlot(target);
+      return;
+    }
     this.navigate(target, this.latest);
   }
 
@@ -504,6 +525,7 @@ window.NativeFrameController = class implements NativeFrameControllerInstance {
     if (this.latest?.deckId !== state.deckId || this.latest.revision !== state.revision)
       this.discardResync();
     this.latest = { ...state };
+    if (this.role === 'audience' && !this.audienceVisible) return;
     const prepared = this.preparation;
     if (
       prepared?.rendered &&
