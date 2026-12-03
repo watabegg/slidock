@@ -1,6 +1,6 @@
 # 設計判断記録
 
-Slidock は、複数の Slidev 資料の共通バンドルと Web フロントエンド API を提供するフレームワークである。リポジトリ `watabegg/slidock` には、その利用例、公開・配信用サーバー、およびデスクトップアプリ Slive を置く。本リポジトリは公開ソースコードとして開発中であり、npm レジストリへのパッケージ登録や各 OS 向けネイティブバイナリの一般配布は未完了の開発中プロジェクトである。本書では、本システムのアーキテクチャにおける主要な技術的判断、採用理由、およびそれに伴う制約やトレードオフを記録する。
+Slidock は、複数の Slidev 資料の共通バンドルと Web フロントエンド API を提供するフレームワークである。リポジトリ `watabegg/slidock` には、その利用例、公開・配信用サーバー、およびデスクトップアプリ Slive を置く。本リポジトリは公開ソースコードとして開発中であり、0.2.0 の配布準備を進めている段階にある（npm レジストリへの実公開、Git タグ・リリース作成、各 OS 向けネイティブバイナリの一般配布は未完了）。本書では、本システムのアーキテクチャにおける主要な技術的判断、採用理由、およびそれに伴う制約やトレードオフを記録する。
 
 ---
 
@@ -396,3 +396,33 @@ Node 側では、ノンブロッキング取得の競合時に `CONFIG_LOCKED` �
 GitHub Actions「Slive installers」の失敗（Linux での fixture ビルド時の Chromium 欠損、Windows での `D:\...` テーマパスによる Slidev resolver 失敗）に対し、`.github/workflows/slive-installers.yml` へ Chromium を追加するのではなく、インストーラー生成に必要な `@slidock/protocol`、`@slidock/slidock`（`build:client`）、`build:slive-ui` の 3 ステップのみを実行する最小構成へ改めた。`docs/DECISIONS.md` 第 38 節の「サンプルデッキ・Node.js/CLI を同梱しない」方針および `tauri.conf.json`（`bundle.resources` なし）と整合しており、不要な fixture ビルドと `pnpm slive:prepare` の実行を外した。あわせて、`@slidev/cli`（52.15.2 / 53.0.0）の resolver 仕様に合わせて `packages/slidev-adapter/src/runtime.ts` の `resolveOptions` ラッパーで `theme` を `/` 区切りへ正規化し、`static-runtime.ts` や `graph.mjs` 等で Vite ID とネイティブパスの不一致および生成 `import` / 相対アセットパスを `/` へ統一した。
 
 検証結果の詳細は [installer-ci-fix.json](results/installer-ci-fix.json) に記録している。Linux 環境での `pnpm check`（520 pass / 11 skipped / 0 fail）、`slidev-adapter`（21 pass）、`slidock`（88 pass）、Rust non-desktop テスト（68 pass / 1 ignored）、および最小 UI ビルドの 9 ファイル出力を確認した一方、Windows 実機での MSVC / WebView2 / NSIS ビルドと実行、Linux SDK あり環境での `deb` / `AppImage` 生成、GitHub Runner でのキャッシュ・artifact・draft release、および Windows 上での実 npm framework static build は未検証である。
+
+## 42. `static` 配信における物理ディレクトリ出力（Option A）と `basePath` の採用
+
+0.2.0 では `nativePlayback: 'static'` と `basePath: '/'` を既定とし、全 Web デッキに対して `ID/index.html`（1 ページ目への別名）および `ID/N/index.html`（各有効ページ）を物理出力する方式（Option A）を採用した。デッキデータと JS/CSS は互換グループ内で共有し、ページごとに複製は行わない。
+
+- **採用理由**: GitHub Pages（プロジェクトサイト `https://USER.github.io/REPO/` やサブパス `/REPO/slides/`）や任意の静的ホストにおいて、SPA フォールバック、URL リライト、カスタムヘッダー、CORS 設定を一切要求せずにサブパス配置と直接 URL 遷移を成立させるため。
+- **制約とトレードオフ**:
+  - `basePath` が `/slides/` であっても `dist/slides/` は生成せず、`dist/index.html` や `dist/welcome/1/index.html` として出力する。同じビルド成果物をバイト変更せず指定マウントへ配置する運用とする。別パスへ移設する場合は `basePath` を変更して再ビルドする必要がある。
+  - `static` では任意のカスタムルートを未対応とし、`setup/routes.{ts,js,mts,mjs}` が解決ルートに存在する場合はビルドエラーとする。
+  - 生成ルートとの競合（`talk` と `talk/1` 等）、予約プレフィックス、大文字小文字差や NFC 差、Windows デバイス名等は黙って ID 変更せず、最終書込・昇格前に停止してエラーとする。
+  - `legacy`（`nativePlayback: 'legacy'`）と非ルート `basePath` の組み合わせはエラーとし、Slive 0.1.x を継続利用するルート専用構成（本番ホスト側での history rewrite が必須）に限定する。
+
+## 43. native-player v3 と Config 2 の導入（節 39 の更新）
+
+節 39 で記録した旧 schema 1 / ルート前提の接続設計を 0.2.0 で更新し、`native-player.json` に `schemaVersion: 3`（`protocolVersion: 1`、`basePath`、`routing.kind: 'directory-index'`、`entry: base + id + '/1/'`）を、Slive の接続設定に `Config 2`（`viewerOrigin`、`viewerBasePath`、`playerSchemaVersion`、および各 deck 内の `routing`）を導入した。なお、公開マニフェスト（`schemaVersion: 1` + `staticRoutes`）および Catalog（`schemaVersion: 1`）は維持される。新規リモート接続は v1 / v2 / v3 いずれも Config 2 を使用し、ローカル `prepare` は static では Config 2、legacy では Config 1 を出力する。
+
+- **採用理由**: 同一ホスト上の異なるサブパス（例: `/slides/` と `/talks/`）を独立したサイトとして扱い、接続設定とリモートノート（非ルート時は `site-v1:` キーにより `canonicalSourceOrigin + canonicalBasePath + deckId + page` で分離、ルート時は従来の `origin/deck/page` キーを維持）が混在しないようにするため。
+- **互換性**: 新 Slive 0.2.0 は v1 / v2 / v3 のすべてを読み取れるが、旧 Slive 0.1.x は v3 と Config 2 を読み取れない。旧 `Config 1` やバージョンなし設定は自動書き換えせず、ルート / legacy-history として読み取る。
+
+## 44. サブパス配信・セキュリティ境界に関する設計裁定（R1〜R3）
+
+0.2.0 の実装と検証にあたり、以下の 3 点を裁定した。
+
+- **R1（リダイレクト検証境界）**: 未認証リモート接続は既存の直接 iframe を維持し、Rust 側の文書ローダーは追加しない。Tauri の `on_navigation` で `origin + base + known id + page range` を検証し、frame controller 側で `ready` の正規 `/N/`、`base`、`id`、`page`、`native` クエリ、source `WindowProxy`、`origin`、mount を検証し、既存 token / generation / ACK で制御する。WebView 自体がリダイレクトを追従するため、raw レスポンスに対する 1 hop 301 厳格制限の証明はこの経路では行えない残余制約とする。raw レスポンスが見える認証プロキシおよびローカルサーバーのみ、既知の数値ページへのスラッシュ追加 301 を最大 1 hop・raw query 保持で許可し、別ステータス・2 hop・クエリ変更は拒否する。メタデータとアセットのリダイレクト禁止は維持する。
+- **R2（メタデータサイズ上限）**: `native-player.json` のメタデータ上限は 1 MiB とし、Catalog の既存上限 4 MiB は維持する（すべてを一律 1 MiB にはしない）。
+- **R3（公開マニフェストの `basePath` 記録）**: `legacy` の公開マニフェストでは `basePath` を省略し、`static` ではルート `'/'` であっても `basePath` を記録する（凍結契約 4.2 の「常に記録する」を修正）。
+
+## 45. 0.2.0 配布準備と未公開の区別
+
+0.2.0 では npm 公開対象パッケージ（`@slidock/protocol`、`@slidock/slidev-adapter`、`@slidock/slidock`）と Slive Cargo / Tauri のバージョンを `0.2.0` に引き上げ（非公開パッケージ `@slidock/cli` と `@slidock/slive-tools` は `0.1.0` のまま）、`.github/workflows/slive-installers.yml` でインストーラービルド手順を整備した。互換方針として、旧アプリおよび CLI ライターを停止したうえで両方を更新して再接続・再準備することとし、旧 Slive 0.1.x では v3 と Config 2 を読み取れないため非対応とする。なお、0.2.0 の npm レジストリへの実公開、Git タグ・リリース作成、実 GitHub Pages へのデプロイは完了していないため、文書上では配布準備と実公開を明確に区別する。

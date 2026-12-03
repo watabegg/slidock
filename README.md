@@ -41,7 +41,7 @@ pnpm dev:slidock
 
 `dev:slidock` は資料ごとの Slidev 開発サーバーを使います。共通バンドルを生成した結果を確認するには、`pnpm build:slidock` の後に `pnpm preview:slidock` を使います。このデモはテーマごとに互換グループが分かれます。同一テーマの複数資料を使う検証用データは `examples/fixtures/` にあります。
 
-新しい設定ファイルと CLI の使い方は [フレームワーク利用ガイド](docs/guides/framework.md) を参照してください。Vue ホームの自動読み込みと `/slides/` 配信は [追加ガイド](docs/guides/pages-subpath.md) を参照してください。`@slidock/slidock`、`@slidock/protocol`、`@slidock/slidev-adapter` は npm で公開しています。
+0.2.0 では `nativePlayback: 'static'` が既定となり、`ID/index.html` と `ID/N/index.html` の物理出力によって、配置先の `basePath` に合わせてビルドした成果物をそのままサブパス配信できます（`static` / v3 への接続には Slive 0.2.0 が必須です）。新しい設定ファイルと CLI の使い方は [フレームワーク利用ガイド](docs/guides/framework.md)、Vue ホームの自動読み込みと `/slides/` 配信は [追加ガイド](docs/guides/pages-subpath.md)、変更点と互換性は [0.2.0 リリースノート](docs/releases/0.2.0.md) を参照してください。`@slidock/slidock`、`@slidock/protocol`、`@slidock/slidev-adapter` はバージョン 0.2.0 として npm 配布準備済みです（npm レジストリへの実公開は未実施）。
 
 自分のサイトへ組み込む場合は [Node API](docs/guides/slidock-service.md) と [Web フロントエンド API](docs/guides/web-customization.md) を参照してください。
 
@@ -50,9 +50,11 @@ pnpm dev:slidock
 ### Slive（デスクトップアプリ）
 Slive では、サムネイルや frontmatter から資料を選択できるカテゴリ別のホーム画面、検索、アイコンを中心とした操作画面が実装されています。誤操作を防ぐため、スライド本文のクリックによるページ送りは行われません。
 
-ホーム左下の「設定」（資料表示中は右上の歯車）から、外観（ライト・ダーク・システム）と接続先を変更できます。「このPCの資料」は起動時に指定したローカル資料を使い、「Slidock のURL」は公開先または localhost のルートURLを使います。外観は即時反映され、接続先は検証・保存後の再起動で切り替わります。
+OS 標準の設定ファイルが存在せず、明示的な設定ファイルやプロジェクト／開発用フォールバックもない初回起動時には、URL 入力フォームが表示されます。`https://example.com/slides/` や末尾スラッシュなしの `/slides` 形式のサイト URL を受け付け、検証に成功した場合のみ設定（Config2）を OS 標準の保存先へ保存して再起動します。
 
-実行には Linux SDK、Rust、およびディスプレイ環境が必要です。準備手順の詳細は [apps/slive/README.md](apps/slive/README.md) を参照してください。以下のコマンドでデスクトップアプリを起動します。
+ホーム左下の「設定」（資料表示中は右上の歯車）から、外観（ライト・ダーク・システム）と接続先を変更できます。「このPCの資料」は起動時に指定したローカル資料を使い、「Slidock のURL」は公開先または localhost のサイト URL を使います。外観は即時反映され、接続先は検証・保存後の再起動で切り替わります（失敗時は既存設定を保持します）。
+
+ソースコードから Linux 上でビルド・実行するには、Linux SDK、Rust、およびディスプレイ環境が必要です（準備手順の詳細は [apps/slive/README.md](apps/slive/README.md) を参照してください）。以下のコマンドでデスクトップアプリを起動します。
 
 ```bash
 pnpm slive:prepare
@@ -100,14 +102,14 @@ HUB_ALLOW_LOCAL_MUTATIONS=true pnpm dev:server
 - **API 契約**: HTTP/JSON 契約および `mountHub` などの既存 API 識別子
 - アプリ識別子は `io.github.watabegg.slive`（設定ファイルは Linux: `~/.config/io.github.watabegg.slive/local-config.json`、Windows: `%APPDATA%\io.github.watabegg.slive\local-config.json`）を使用しますが、リモートノートの保存先は互換性維持のため従来の `local.slidev.lab/remote-notes`（Linux: `~/.local/share/local.slidev.lab/remote-notes`、Windows: `%APPDATA%\local.slidev.lab\remote-notes`）のまま変更されません。
 
-今回の名称変更作業に、npm へのパッケージ公開やクラウド実環境へのデプロイは含まれません。
+今回の名称変更および 0.2.0 配布準備作業に、npm への実パッケージ公開やクラウド実環境へのデプロイは含まれません。
 
 ## 開発状況と制限事項
 
 本リポジトリは開発途上にあり、以下の項目は未完了または未検証です。
 
-- **アプリの配布**: Slive 配布用ビルド・インストーラー（`.github/workflows/slive-installers.yml` 整備および Linux ローカルバンドル・ホーム起動確認済み；CI 実行と Windows 実機受け入れ検証が残件）
-- **未検証の環境**: Windows 環境、物理的な 2 画面環境、実際の Cloudflare Access と連携した動作は未検証です。
+- **アプリの配布**: Slive 配布用ビルド・インストーラー（`.github/workflows/slive-installers.yml` 整備および過去の Linux ローカルバンドル・ホーム起動確認済み；今回の 0.2.0 配布成果物自体の実検証、CI 実行、Windows 実機受け入れ検証が残件）
+- **未検証の環境**: Windows 環境（NSIS インストール・WebView2 runtime 等）、物理的な 2 画面環境、実 GitHub Pages デプロイ、実際の Cloudflare Access と連携した動作は未検証です。
 - **クラウド配備**: 実際のクラウド環境への配備および受け入れ検証は未完了です。
 - **UI とアセット**: UI すべての刷新が完了したわけではなく、Web UI の改善は引き続き必要です。両アプリのアイコンと favicon は採用済みです。
 - **ライセンス**: Slidock 本体は [MIT](LICENSE) です。依存パッケージとサンプルのライセンスはそれぞれ維持します。

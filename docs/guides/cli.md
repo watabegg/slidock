@@ -20,8 +20,11 @@
 - `slidock check`: 入力設定とスライド構成（deck）を読み取り専用で検証します。コンパイル自体の成功を保証するものではありません。
 - `slidock serve`: 静的ファイルを配信する常駐サーバーを起動します。既定では `127.0.0.1` のポート `4174` で待機し、ポート `0`（空きポートの自動割り当て）も指定できます。
 - `slidock thumbnail`: 既存のビルド済みサイトからサムネイル画像を生成します。
-- `slive prepare`: Slidock が生成した既存のレシート（既定では配信サイトディレクトリに隣接する `${site}.receipt.json`）を読み取り、ランタイム設定を生成します。ランタイム設定の `schemaVersion: 1` は維持されます。
-- `slive connect`: 指定したオリジンへ接続します。位置引数または `--origin` で接続先を指定します。
+- `slive prepare`: Slidock が生成した既存のレシート（既定では配信サイトディレクトリに隣接する `${site}.receipt.json`）を読み取り、ランタイム設定を生成します。`public` の `staticRoutes` / `basePath` と native v3 を照合し、期待される全物理ページを検査した上で Config2（`schemaVersion: 2`）を生成します。`legacy` の場合は Config1（`schemaVersion: 1`）を維持します。
+- `slive connect`: 指定したサイト URL へ接続します。位置引数（`slive connect https://example.com/slides/`）または `--origin`（`slive connect --origin https://example.com/slides/`）で指定します（公開フラグ名は `--origin` を維持し、値としてサイト URL を受け付けます）。メタデータは `siteUrl + 'native-player.json'` から取得し、`expectedBasePath` と照合します。新規リモート接続は v1/v2/v3 いずれでも Config2 を生成します。
+  - 指定する URL は個別デッキの `/welcome/1/` ではなく、サイトのホーム URL（`/slides/` 等）を指定してください。
+  - 許可されるスキームは HTTPS、またはリテラル `localhost` / `127.0.0.1` / `[::1]` に対する HTTP のみです。
+  - `basePath` セグメントは ASCII の `[A-Za-z0-9._~-]` のみ許可され、`%` エンコーディング、query、hash、credentials、空白、バックスラッシュ、連続スラッシュ、ドットセグメントは拒否されます（前後の空白 trim も行われません）。
 - `slive doctor`: ランタイム設定、Node.js バージョン、スキーマ、スライド構成、パス、認証ファイルを読み取り専用で検査します。ファイルへの書き込みは行わず、OS やネイティブバイナリ自体の動作準備を保証するものではありません。準備不備が検出された場合は終了コード 1 で終了します。
 - `slidock init --origin URL` は接続プロファイルを作成し、`slidock doctor` はプロファイル、認証ファイル、`GET /api/capabilities` を読み取り専用で確認します。
 - `slidock publish --id ID --source PATH [--assets PATH]` は capabilities が有効なら `POST /api/jobs` へ投入し、既定で完了まで監視します。ジョブ非対応・受付無効のサーバーでは同期 API にフォールバックします。認証・ネットワーク・5xx・不正な応答ではフォールバックしません。
@@ -50,8 +53,8 @@
 
 `--config <file>` を指定するか、カレントディレクトリの `hub.config.json` が自動で読み込まれます。既存の `schemaVersion: 1` 形式を使用し、新しいスキーマは追加されません。
 
-- 許容フィールド: `sourceRoot`, `outDir`, `dependencyRoot`, `theme`, `decks`, `profiles`, `offline`, `chromiumExecutable`, `bootstrap`, `isolateDecks`
-- 既定値: `sourceRoot` は `<cwd>/slides`、`outDir` は `<cwd>/dist`
+- 許容フィールド: `sourceRoot`, `outDir`, `dependencyRoot`, `theme`, `decks`, `profiles`, `basePath`, `frontendEntry`, `navigation`, `offline`, `chromiumExecutable`, `bootstrap`, `isolateDecks`（非公開 `@slidock/cli` の `hub.config.json` では `nativePlayback` は未対応のため、`legacy` 指定は `@slidock/slidock` のフレームワーク CLI / Node API 側で行います）
+- 既定値: `sourceRoot` は `<cwd>/slides`、`outDir` は `<cwd>/dist`、`basePath` は `'/'`
 - CLI フラグ: `--source-root`, `--out-dir`, `--dependency-root`, `--theme`, `--chromium-executable`, `--offline`/`--no-offline`, `--bootstrap sync|tla`, `--isolate-decks`
 - サブコマンド固有フラグ: `serve` および `thumbnail` では `--site`（省略時は設定ファイルの `outDir` を利用）。`serve` では `--host`, `--port` も指定可能です。
 
@@ -76,7 +79,7 @@
 4. ランタイム設定の生成: `pnpm exec slive prepare` を実行し、`.slidev-stage/local-config.json` を出力します。
 5. 状態検査: `pnpm exec slive doctor` を実行してランタイム設定やパスの整合性を確認します。
 6. 配信用サーバーの起動: `pnpm exec slidock serve` を実行して静的配信を開始します。
-7. 別プロジェクトからの接続: 別のディレクトリから `pnpm exec slive connect http://127.0.0.1:4174` を実行します。
+7. 別プロジェクトからの接続: 別のディレクトリから `pnpm exec slive connect http://127.0.0.1:4174`（サブパス配信の場合は `http://127.0.0.1:4174/slides/` のようなサイト URL）を実行します。
 
 ### ネイティブ環境とブラウザの注意点
 
@@ -107,9 +110,8 @@
 
 ### 制限事項
 
-- 動作検証は Linux 環境でのみ実施されています。
-- ネイティブバイナリのパッケージングは未検証です。
-- 本番の Cloudflare 認証環境での動作は未検証です。
-- 既存のデスクトップ UI は変更されていません。
+- 動作検証は Linux 環境でのみ実施されています（Windows 実機および本番の Cloudflare 認証環境での動作は未検証です）。
+- Slive デスクトップアプリ（0.2.0）は `static`（v3 / Config 2）接続に必須であり、初回 URL 接続フォームおよび設定画面からのサイト URL 接続を備えています（インストーラー経由の初回リモート接続には Node.js や非公開 CLI は不要です）。旧 Slive 0.1.x は v1（`legacy` ルート `/`）および v2（公開サーバーの `revision-query`、ルート `/`）を読み取れますが、v3 と Config 2 には非対応です。
+- `.github/workflows/slive-installers.yml` で Linux（deb / AppImage）および Windows（NSIS exe）のビルド構成を用意していますが、0.2.0 インストーラー成果物の実機検証は未実施です（詳細は [apps/slive/README.md](../../apps/slive/README.md) および [0.2.0 リリースノート](../releases/0.2.0.md) を参照）。
 
 Web entry は `--frontend-entry PATH` または設定ファイルの `frontendEntry` で指定します。CSS とナビゲーションの設定例は [Web カスタマイズガイド](web-customization.md) を参照してください。
