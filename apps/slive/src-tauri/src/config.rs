@@ -1,6 +1,8 @@
+use crate::{player, site_url::parse_remote_site_url};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use slive_core::{Controller, Deck, NoteMap};
+use serde_json::Value;
+use slive_core::{Controller, Deck, DeckRouting, NoteMap};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions, TryLockError},
@@ -53,6 +55,10 @@ impl ConfigWriteLock {
 pub struct LocalConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewer_base_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_schema_version: Option<u64>,
     pub decks: Vec<Deck>,
     pub notes: HashMap<String, NoteMap>,
     pub approved_source_root: PathBuf,
@@ -76,6 +82,32 @@ pub struct LoadedConfig {
     pub playback: Playback,
 }
 
+impl LoadedConfig {
+    pub fn viewer_base_path(&self) -> &str {
+        self.config.viewer_base_path.as_deref().unwrap_or("/")
+    }
+
+    pub fn player_schema_version(&self) -> u64 {
+        self.config.player_schema_version.unwrap_or_else(|| {
+            if self.config.decks.iter().all(|deck| deck.playback.is_some()) {
+                2
+            } else {
+                1
+            }
+        })
+    }
+
+    pub fn viewer_decks(&self) -> Vec<Deck> {
+        let mut decks = self.config.decks.clone();
+        for deck in &mut decks {
+            if deck.routing.is_none() {
+                deck.routing = Some(DeckRouting::LegacyHistory);
+            }
+        }
+        decks
+    }
+}
+
 pub fn load(path: &Path) -> Result<LoadedConfig, String> {
     if !path.is_absolute() {
         return Err("config path must be absolute after argument resolution".into());
@@ -83,30 +115,69 @@ pub fn load(path: &Path) -> Result<LoadedConfig, String> {
     let bytes = fs::read(path).map_err(|error| format!("cannot read config: {error}"))?;
     let document: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("invalid local config JSON: {error}"))?;
-    let schema_version = match document.get("schemaVersion") {
-        None => None,
-        Some(serde_json::Value::Number(number)) => Some(
-            number
-                .as_u64()
-                .ok_or_else(|| "schemaVersion must be the integer 1 when present".to_owned())?,
-        ),
-        Some(_) => return Err("schemaVersion must be the integer 1 when present".into()),
-    };
-    if let Some(version) = schema_version {
-        if version != 1 {
-            return Err(format!(
-                "unsupported config schemaVersion {version}; expected 1"
-            ));
-        }
-    }
+    validate_document(document, path)
+}
 
+pub(crate) fn validate_document(document: Value, path: &Path) -> Result<LoadedConfig, String> {
+    let schema_version = document
+        .get("schemaVersion")
+        .map(|value| {
+            value
+                .as_u64()
+                .ok_or("schemaVersion must be the integer 1 or 2")
+        })
+        .transpose()?;
+    if let Some(version) = schema_version
+        && !matches!(version, 1 | 2)
+    {
+        return Err(format!(
+            "unsupported config schemaVersion {version}; expected 1 or 2"
+        ));
+    }
+    let raw_decks = document["decks"]
+        .as_array()
+        .ok_or("decks must be an array")?;
+    if schema_version != Some(2)
+        && (document.get("viewerBasePath").is_some()
+            || document.get("playerSchemaVersion").is_some()
+            || raw_decks.iter().any(|deck| deck.get("routing").is_some()))
+    {
+        return Err(
+            "viewerBasePath, playerSchemaVersion and routing require config schemaVersion 2".into(),
+        );
+    }
+    if schema_version == Some(2)
+        && document["playerSchemaVersion"].as_u64() == Some(3)
+        && raw_decks
+            .iter()
+            .any(|deck| deck.get("playback").is_some() || deck.get("revision-query").is_some())
+    {
+        return Err("directory-index decks cannot set revision-query playback".into());
+    }
+    if schema_version == Some(2)
+        && ["siteRoot", "viewerOrigin", "authHeadersFile"]
+            .iter()
+            .any(|key| document.get(*key).is_some_and(Value::is_null))
+    {
+        return Err("siteRoot, viewerOrigin and authHeadersFile cannot be null".into());
+    }
     let config: LocalConfig = serde_json::from_value(document)
         .map_err(|error| format!("invalid local config: {error}"))?;
-    if config.schema_version != schema_version {
-        return Err("schemaVersion must be the integer 1 when present".into());
+
+    if schema_version == Some(2) {
+        let base = config
+            .viewer_base_path
+            .as_deref()
+            .ok_or("config schemaVersion 2 requires viewerBasePath")?;
+        let version = config
+            .player_schema_version
+            .filter(|v| matches!(v, 1..=3))
+            .ok_or("playerSchemaVersion must be 1, 2 or 3")?;
+        player::validate_registry(&config.decks, base, version)?;
+    } else {
+        Controller::new(config.decks.clone())
+            .map_err(|error| format!("invalid deck registry: {error}"))?;
     }
-    Controller::new(config.decks.clone())
-        .map_err(|error| format!("invalid deck registry: {error}"))?;
 
     let playback = match (&config.site_root, &config.viewer_origin) {
         (Some(_), Some(_)) => {
@@ -119,9 +190,19 @@ pub fn load(path: &Path) -> Result<LoadedConfig, String> {
             if let Some(path) = config.auth_headers_file.as_deref() {
                 require_absolute(path, "authHeadersFile")?;
             }
-            Playback::Remote {
-                origin: normalize_remote_origin(origin)?,
-            }
+            let normalized = if schema_version == Some(2) {
+                let site = parse_remote_site_url(origin)
+                    .map_err(|_| "viewerOrigin must be a canonical origin")?;
+                if site.origin != *origin || !config.notes.is_empty() {
+                    return Err(
+                        "remote config requires a canonical viewerOrigin and empty notes".into(),
+                    );
+                }
+                site.origin
+            } else {
+                normalize_remote_origin(origin)?
+            };
+            Playback::Remote { origin: normalized }
         }
         (None, None) if schema_version.is_none() => {
             let parent = path
@@ -132,9 +213,7 @@ pub fn load(path: &Path) -> Result<LoadedConfig, String> {
             }
         }
         (None, None) => {
-            return Err(
-                "schemaVersion 1 config requires exactly one of siteRoot or viewerOrigin".into(),
-            );
+            return Err("versioned config requires exactly one of siteRoot or viewerOrigin".into());
         }
     };
     if config.auth_headers_file.is_some() && !matches!(&playback, Playback::Remote { .. }) {
@@ -143,6 +222,16 @@ pub fn load(path: &Path) -> Result<LoadedConfig, String> {
     match &playback {
         Playback::Local { .. } => {
             require_directory(&config.approved_source_root, "approvedSourceRoot")?;
+            if schema_version == Some(2) {
+                for mapping in config.notes.values() {
+                    require_absolute(&mapping.source, "notes source")?;
+                    if mapping.revision.len() != 64
+                        || !mapping.revision.bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return Err("notes revision must be a SHA-256 hex string".into());
+                    }
+                }
+            }
         }
         Playback::Remote { .. } => {
             require_absolute(&config.approved_source_root, "approvedSourceRoot")?;
@@ -309,13 +398,13 @@ mod tests {
         let config_path = temp.path().join("local-config.json");
         let mut document = base_config();
         set_path(&mut document, "approvedSourceRoot", &source);
-        document["schemaVersion"] = json!(2);
+        document["schemaVersion"] = json!(9);
         set_path(&mut document, "siteRoot", &site);
         write_config(&config_path, document.clone());
         assert!(
             load(&config_path)
                 .unwrap_err()
-                .contains("unsupported config schemaVersion 2")
+                .contains("unsupported config schemaVersion 9")
         );
 
         document["schemaVersion"] = json!(1);
@@ -425,6 +514,85 @@ mod tests {
             write_config(&config_path, document.clone());
             assert!(load(&config_path).is_err(), "invalid strategy was accepted");
         }
+    }
+
+    #[test]
+    fn rejects_new_fields_in_old_configs_even_when_null() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("local-config.json");
+        let mut old = base_config();
+        set_path(&mut old, "siteRoot", temp.path());
+        set_path(&mut old, "approvedSourceRoot", temp.path());
+        for version in [None, Some(1)] {
+            if let Some(version) = version {
+                old["schemaVersion"] = json!(version);
+            }
+            write_config(&path, old.clone());
+            let bytes = fs::read(&path).unwrap();
+            let loaded = load(&path).unwrap();
+            assert_eq!(loaded.viewer_base_path(), "/");
+            assert_eq!(loaded.player_schema_version(), 1);
+            assert_eq!(
+                loaded.viewer_decks()[0].routing,
+                Some(slive_core::DeckRouting::LegacyHistory)
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            for location in [
+                "/viewerBasePath",
+                "/playerSchemaVersion",
+                "/decks/0/routing",
+            ] {
+                let mut bad = old.clone();
+                let (object, key) = location.rsplit_once('/').unwrap();
+                bad.pointer_mut(object).unwrap()[key] = Value::Null;
+                write_config(&path, bad);
+                assert!(load(&path).is_err(), "{location}");
+            }
+        }
+    }
+
+    #[test]
+    fn validates_version_two_local_fields_and_legacy_playback_pinning() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("local-config.json");
+        let mut config = base_config();
+        config["schemaVersion"] = json!(2);
+        config["playerSchemaVersion"] = json!(3);
+        config["viewerBasePath"] = json!("/Repo/slides/");
+        config["decks"][0]["entry"] = json!("/Repo/slides/deck-one/1/");
+        config["decks"][0]["routing"] = json!({"kind":"directory-index"});
+        config["notes"]["deck-one"] = json!({
+            "source":temp.path().join("slide.md"),
+            "revision":"a".repeat(64),
+            "slots":[null]
+        });
+        set_path(&mut config, "siteRoot", temp.path());
+        set_path(&mut config, "approvedSourceRoot", temp.path());
+        write_config(&path, config.clone());
+        assert!(load(&path).is_ok());
+        for (location, change) in [
+            ("/viewerBasePath", json!("/Repo/slides")),
+            ("/playerSchemaVersion", json!(2)),
+            ("/decks/0/entry", json!("/outside/deck-one/1/")),
+            ("/decks/0/routing", json!({"kind":"legacy-history"})),
+            ("/notes/deck-one/revision", json!("invalid")),
+            ("/notes/deck-one/source", json!("relative.md")),
+        ] {
+            let mut bad = config.clone();
+            *bad.pointer_mut(location).unwrap() = change;
+            write_config(&path, bad);
+            assert!(load(&path).is_err(), "{location}");
+        }
+
+        config["playerSchemaVersion"] = json!(2);
+        config["viewerBasePath"] = json!("/");
+        config["decks"][0]["entry"] = json!("/deck-one/1");
+        config["decks"][0]["routing"] = json!({"kind":"legacy-history"});
+        write_config(&path, config.clone());
+        assert!(load(&path).is_err());
+        config["decks"][0]["playback"] = json!({"kind":"revision-query","parameter":"revision"});
+        write_config(&path, config);
+        assert!(load(&path).is_ok());
     }
 
     #[test]

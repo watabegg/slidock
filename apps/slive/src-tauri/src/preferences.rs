@@ -1,8 +1,10 @@
-use crate::config::{self, LocalConfig};
+use crate::{
+    config::{self, LocalConfig, Playback},
+    player::validate_manifest,
+    site_url::{SiteUrlError, parse_remote_site_url},
+};
 use serde::{Deserialize, Serialize};
-use slive_core::{Controller, Deck};
 use std::{
-    collections::{HashMap, HashSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -41,9 +43,7 @@ pub fn path(base: &Path) -> PathBuf {
 pub fn load(base: &Path) -> Result<Preferences, String> {
     let file = path(base);
     match fs::read(file) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|_| "設定を読み込めませんでした".into())
-        }
+        Ok(bytes) => parse_preferences(&bytes, base),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Preferences {
             theme: Theme::Light,
             remote: None,
@@ -52,6 +52,18 @@ pub fn load(base: &Path) -> Result<Preferences, String> {
         Err(_) => Err("設定を読み込めませんでした".into()),
     }
 }
+fn parse_preferences(bytes: &[u8], base: &Path) -> Result<Preferences, String> {
+    let invalid = || "設定を読み込めませんでした".to_owned();
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    if let Some(remote) = value.get("remote").filter(|remote| !remote.is_null()) {
+        let loaded = config::validate_document(remote.clone(), base).map_err(|_| invalid())?;
+        if !matches!(loaded.playback, Playback::Remote { .. }) {
+            return Err(invalid());
+        }
+    }
+    serde_json::from_value(value).map_err(|_| invalid())
+}
+
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let mut file =
         tempfile::NamedTempFile::new_in(path.parent().ok_or("設定の保存先がありません")?)
@@ -77,7 +89,7 @@ pub(crate) fn reset_remote_for_setup(base: &Path) -> Result<(), String> {
         .ok()
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({}));
-    if serde_json::from_slice::<Preferences>(&bytes).is_err() {
+    if parse_preferences(&bytes, base).is_err() {
         // Preserve the exact damaged file before repairing it; never overwrite an older backup.
         let mut backup = tempfile::Builder::new()
             .prefix(".slive-settings-recovery-")
@@ -111,35 +123,58 @@ pub fn view(base: &Path, preferences: &Preferences) -> Result<View, String> {
             None
         }
     });
+    let url = if let Some(remote) = remote {
+        let origin = remote
+            .viewer_origin
+            .as_deref()
+            .ok_or("設定を読み込めませんでした")?;
+        let base_path = remote.viewer_base_path.as_deref().unwrap_or("/");
+        if remote.schema_version == Some(2) {
+            format!("{origin}{base_path}")
+        } else {
+            format!("{}/", config::normalize_remote_origin(origin)?)
+        }
+    } else {
+        String::new()
+    };
     Ok(View {
         theme: preferences.theme,
         resync_on_resume: preferences.resync_on_resume,
         connection: if remote.is_some() { "web" } else { "local" },
-        url: remote
-            .and_then(|config| config.viewer_origin.clone())
-            .unwrap_or_default(),
+        url,
         local_available: matches!(original.playback, config::Playback::Local { .. }),
     })
 }
 pub fn active_config(base: &Path, preferences: &Preferences) -> Result<PathBuf, String> {
     if let Some(remote) = &preferences.remote {
         let file = path(base).with_extension("runtime.json");
+        let loaded = config::validate_document(
+            serde_json::to_value(remote).map_err(|_| "設定を読み込めませんでした")?,
+            base,
+        )?;
+        if !matches!(loaded.playback, Playback::Remote { .. }) {
+            return Err("設定を読み込めませんでした".into());
+        }
         write_json(&file, remote)?;
-        config::load(&file)?;
         Ok(file)
     } else {
         Ok(base.to_path_buf())
     }
 }
-pub fn fetch_remote(origin: &str, base: &Path) -> Result<LocalConfig, String> {
-    let origin = config::normalize_remote_origin(origin).map_err(|_| remote_url_error(origin))?;
+pub fn fetch_remote(url: &str, base: &Path) -> Result<LocalConfig, String> {
+    let site = parse_remote_site_url(url).map_err(|error| match error {
+        SiteUrlError::Insecure =>
+            "HTTPS の URL を入力してください。HTTP は localhost・127.0.0.1・[::1] でのみ使えます",
+        SiteUrlError::Invalid =>
+            "Slidock の公開先 URL を入力してください。ユーザー名・パスワード・空白・クエリ・# は使えません。パスの区切りも確認してください",
+    })?;
     let client = reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| "接続を開始できませんでした")?;
     let response = client
-        .get(format!("{origin}/native-player.json"))
+        .get(format!("{}native-player.json", site.site_url()))
         .send()
         .map_err(|_| "接続できませんでした。URL とサーバーの起動状態を確認してください")?;
     if response.status().is_redirection() {
@@ -159,81 +194,22 @@ pub fn fetch_remote(origin: &str, base: &Path) -> Result<LocalConfig, String> {
     if bytes.len() > 1024 * 1024 {
         return Err("スライド情報が大きすぎます".into());
     }
-    let decks = validate_manifest(&bytes)?;
+    let (version, decks) = validate_manifest(&bytes, &site.base_path)?;
     Ok(LocalConfig {
-        schema_version: Some(1),
+        schema_version: Some(2),
+        viewer_base_path: Some(site.base_path),
+        player_schema_version: Some(version),
         decks,
-        notes: HashMap::new(),
+        notes: Default::default(),
         approved_source_root: base
             .parent()
             .ok_or("設定の保存先がありません")?
             .to_path_buf(),
         site_root: None,
-        viewer_origin: Some(origin),
+        viewer_origin: Some(site.origin),
         auth_headers_file: None,
     })
 }
-fn remote_url_error(origin: &str) -> &'static str {
-    if let Ok(url) = reqwest::Url::parse(origin) {
-        if url.scheme() == "http"
-            && !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-        {
-            return "HTTPS の URL を入力してください。HTTP は localhost・127.0.0.1・[::1] でのみ使えます";
-        }
-        if url.path() != "/" {
-            return "サブパスの URL は未対応です。Slidock をルートに公開した URL を入力してください";
-        }
-    }
-    "Slidock のルート URL を入力してください。ユーザー名・パスワード・空白・クエリ・# は使えません"
-}
-fn validate_manifest(bytes: &[u8]) -> Result<Vec<Deck>, String> {
-    let invalid = || "この URL には Slive で開けるスライド情報がありません".to_string();
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    let version = value["schemaVersion"].as_u64().ok_or_else(invalid)?;
-    if !matches!(version, 1 | 2) || value["protocolVersion"].as_u64() != Some(1) {
-        return Err(
-            "このサイトの形式には対応していません。Slive とサイトのバージョンを確認してください"
-                .into(),
-        );
-    }
-    let mut raw = value["decks"].clone();
-    if version == 1 {
-        for deck in raw.as_array_mut().ok_or_else(invalid)? {
-            deck.as_object_mut().ok_or_else(invalid)?.remove("playback");
-        }
-    }
-    let decks: Vec<Deck> = serde_json::from_value(raw).map_err(|_| invalid())?;
-    let mut seen = HashSet::new();
-    for deck in &decks {
-        if !deck.id.split('/').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        }) || !seen.insert(deck.id.clone())
-            || deck.revision.trim().is_empty()
-            || deck.entry != format!("/{}/1", deck.id)
-            || (version == 2 && deck.playback.is_none())
-        {
-            return Err(invalid());
-        }
-    }
-    for item in value["unsupportedDecks"].as_array().ok_or_else(invalid)? {
-        let id = item["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(invalid)?;
-        if !seen.insert(id.to_string()) || !item["reason"].is_string() {
-            return Err(invalid());
-        }
-    }
-    if decks.is_empty() {
-        return Err("このサイトには Slive で開けるスライドがありません".into());
-    }
-    Controller::new(decks.clone()).map_err(|_| invalid())?;
-    Ok(decks)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,7 +219,7 @@ mod tests {
     #[test]
     fn validates_remote_registry_before_connection() {
         let valid = manifest();
-        assert!(validate_manifest(&serde_json::to_vec(&valid).unwrap()).is_ok());
+        assert!(validate_manifest(&serde_json::to_vec(&valid).unwrap(), "/").is_ok());
         for bad in [
             {
                 let mut v = valid.clone();
@@ -276,7 +252,7 @@ mod tests {
                 v
             },
         ] {
-            assert!(validate_manifest(&serde_json::to_vec(&bad).unwrap()).is_err());
+            assert!(validate_manifest(&serde_json::to_vec(&bad).unwrap(), "/").is_err());
         }
     }
     #[test]
@@ -298,10 +274,53 @@ mod tests {
     }
 
     #[test]
+    fn preference_override_and_runtime_config_use_the_same_schema_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("local.json");
+        let mut remote = serde_json::json!({
+            "schemaVersion":1, "viewerOrigin":"https://example.com",
+            "decks":[{"id":"welcome","entry":"/welcome/1","revision":"r1","clickTotals":[0]}],
+            "notes":{}, "approvedSourceRoot":dir.path(),
+        });
+        let write_prefs = |remote: &serde_json::Value| {
+            write_json(
+                &path(&base),
+                &serde_json::json!({"theme":"dark","remote":remote}),
+            )
+            .unwrap();
+        };
+        write_prefs(&remote);
+        let prefs = load(&base).unwrap();
+        let runtime_path = active_config(&base, &prefs).unwrap();
+        let original = fs::read(&runtime_path).unwrap();
+        let loaded = config::load(&runtime_path).unwrap();
+        assert_eq!(loaded.viewer_base_path(), "/");
+        assert_eq!(loaded.player_schema_version(), 1);
+        remote["viewerBasePath"] = serde_json::Value::Null;
+        write_prefs(&remote);
+        assert!(load(&base).is_err());
+        remote["schemaVersion"] = 2.into();
+        remote["viewerBasePath"] = "/slides/".into();
+        remote["playerSchemaVersion"] = 3.into();
+        remote["decks"][0]["routing"] = serde_json::json!({"kind":"directory-index"});
+        write_prefs(&remote);
+        assert!(load(&base).is_err());
+        assert_eq!(fs::read(&runtime_path).unwrap(), original);
+
+        remote["decks"][0]["entry"] = "/slides/welcome/1/".into();
+        write_prefs(&remote);
+        let runtime_path = active_config(&base, &load(&base).unwrap()).unwrap();
+        assert_eq!(
+            config::load(&runtime_path).unwrap().viewer_base_path(),
+            "/slides/"
+        );
+    }
+
+    #[test]
     fn remote_connection_errors_and_security_rules() {
         for (url, message) in [
             ("http://example.com", "HTTPS"),
-            ("https://example.com/slides/", "サブパス"),
+            ("https://example.com/slides//", "パスの区切り"),
             ("https://user:password@example.com", "ユーザー名"),
         ] {
             assert!(

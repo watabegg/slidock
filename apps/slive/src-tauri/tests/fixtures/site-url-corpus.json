@@ -1,0 +1,392 @@
+{
+  "schemaVersion": 1,
+  "contract": "parseRemoteSiteUrl; expected:null means reject before any network; diagnostics wording is not normative",
+  "vectors": [
+    {
+      "id": "accept-0",
+      "input": "https://example.com",
+      "expected": {
+        "origin": "https://example.com",
+        "basePath": "/",
+        "siteUrl": "https://example.com/"
+      }
+    },
+    {
+      "id": "accept-1",
+      "input": "https://example.com/",
+      "expected": {
+        "origin": "https://example.com",
+        "basePath": "/",
+        "siteUrl": "https://example.com/"
+      }
+    },
+    {
+      "id": "accept-2",
+      "input": "https://EXAMPLE.com:443/slides",
+      "expected": {
+        "origin": "https://example.com",
+        "basePath": "/slides/",
+        "siteUrl": "https://example.com/slides/"
+      }
+    },
+    {
+      "id": "accept-3",
+      "input": "HTTPS://Example.COM/repo/slides/",
+      "expected": {
+        "origin": "https://example.com",
+        "basePath": "/repo/slides/",
+        "siteUrl": "https://example.com/repo/slides/"
+      }
+    },
+    {
+      "id": "accept-4",
+      "input": "https://example.com:8443/a.b_-~/",
+      "expected": {
+        "origin": "https://example.com:8443",
+        "basePath": "/a.b_-~/",
+        "siteUrl": "https://example.com:8443/a.b_-~/"
+      }
+    },
+    {
+      "id": "accept-5",
+      "input": "https://example.com/a..b/.hidden/~test/",
+      "expected": {
+        "origin": "https://example.com",
+        "basePath": "/a..b/.hidden/~test/",
+        "siteUrl": "https://example.com/a..b/.hidden/~test/"
+      }
+    },
+    {
+      "id": "accept-6",
+      "input": "https://xn--bcher-kva.example/slides",
+      "expected": {
+        "origin": "https://xn--bcher-kva.example",
+        "basePath": "/slides/",
+        "siteUrl": "https://xn--bcher-kva.example/slides/"
+      }
+    },
+    {
+      "id": "accept-7",
+      "input": "http://localhost:4173/slides",
+      "expected": {
+        "origin": "http://localhost:4173",
+        "basePath": "/slides/",
+        "siteUrl": "http://localhost:4173/slides/"
+      }
+    },
+    {
+      "id": "accept-8",
+      "input": "http://LOCALHOST:80/",
+      "expected": {
+        "origin": "http://localhost",
+        "basePath": "/",
+        "siteUrl": "http://localhost/"
+      }
+    },
+    {
+      "id": "accept-9",
+      "input": "http://127.0.0.1:80/repo/slides/",
+      "expected": {
+        "origin": "http://127.0.0.1",
+        "basePath": "/repo/slides/",
+        "siteUrl": "http://127.0.0.1/repo/slides/"
+      }
+    },
+    {
+      "id": "accept-10",
+      "input": "http://[::1]:4173/slides",
+      "expected": {
+        "origin": "http://[::1]:4173",
+        "basePath": "/slides/",
+        "siteUrl": "http://[::1]:4173/slides/"
+      }
+    },
+    {
+      "id": "accept-11",
+      "input": "https://[2001:db8::1]:443/slides",
+      "expected": {
+        "origin": "https://[2001:db8::1]",
+        "basePath": "/slides/",
+        "siteUrl": "https://[2001:db8::1]/slides/"
+      }
+    },
+    {
+      "id": "accept-12",
+      "input": "https://example.com:0/",
+      "expected": {
+        "origin": "https://example.com:0",
+        "basePath": "/",
+        "siteUrl": "https://example.com:0/"
+      }
+    },
+    {
+      "id": "accept-13",
+      "input": "https://example.com./slides",
+      "expected": {
+        "origin": "https://example.com.",
+        "basePath": "/slides/",
+        "siteUrl": "https://example.com./slides/"
+      }
+    },
+    {
+      "id": "reject-0",
+      "input": null,
+      "expected": null
+    },
+    {
+      "id": "reject-1",
+      "input": 12,
+      "expected": null
+    },
+    {
+      "id": "reject-2",
+      "input": "",
+      "expected": null
+    },
+    {
+      "id": "reject-3",
+      "input": " example.com",
+      "expected": null
+    },
+    {
+      "id": "reject-4",
+      "input": "https://example.com/ ",
+      "expected": null
+    },
+    {
+      "id": "reject-5",
+      "input": "https://example.com/\t",
+      "expected": null
+    },
+    {
+      "id": "reject-6",
+      "input": "https://example.com/\n",
+      "expected": null
+    },
+    {
+      "id": "reject-7",
+      "input": "https://example.com/",
+      "expected": null
+    },
+    {
+      "id": "reject-8",
+      "input": "https://example.com/日本語",
+      "expected": null
+    },
+    {
+      "id": "reject-9",
+      "input": "https://bücher.example/slides",
+      "expected": null
+    },
+    {
+      "id": "reject-10",
+      "input": "https://example.com//",
+      "expected": null
+    },
+    {
+      "id": "reject-11",
+      "input": "https://example.com/a//b",
+      "expected": null
+    },
+    {
+      "id": "reject-12",
+      "input": "https://example.com/./",
+      "expected": null
+    },
+    {
+      "id": "reject-13",
+      "input": "https://example.com/a/../b",
+      "expected": null
+    },
+    {
+      "id": "reject-14",
+      "input": "https://example.com/.",
+      "expected": null
+    },
+    {
+      "id": "reject-15",
+      "input": "https://example.com/..",
+      "expected": null
+    },
+    {
+      "id": "reject-16",
+      "input": "https://example.com/%2e%2e/",
+      "expected": null
+    },
+    {
+      "id": "reject-17",
+      "input": "https://example.com/%2f",
+      "expected": null
+    },
+    {
+      "id": "reject-18",
+      "input": "https://example.com/%5c",
+      "expected": null
+    },
+    {
+      "id": "reject-19",
+      "input": "https://example.com/%20",
+      "expected": null
+    },
+    {
+      "id": "reject-20",
+      "input": "https://example.com/%41",
+      "expected": null
+    },
+    {
+      "id": "reject-21",
+      "input": "https://example.com/%252e",
+      "expected": null
+    },
+    {
+      "id": "reject-22",
+      "input": "https://example.com/%",
+      "expected": null
+    },
+    {
+      "id": "reject-23",
+      "input": "https://example.com/a\\b",
+      "expected": null
+    },
+    {
+      "id": "reject-24",
+      "input": "https:\\example.com",
+      "expected": null
+    },
+    {
+      "id": "reject-25",
+      "input": "https://user@example.com/slides",
+      "expected": null
+    },
+    {
+      "id": "reject-26",
+      "input": "https://u:p@example.com",
+      "expected": null
+    },
+    {
+      "id": "reject-27",
+      "input": "https://@example.com",
+      "expected": null
+    },
+    {
+      "id": "reject-28",
+      "input": "https://example.com/?",
+      "expected": null
+    },
+    {
+      "id": "reject-29",
+      "input": "https://example.com/#",
+      "expected": null
+    },
+    {
+      "id": "reject-30",
+      "input": "https://example.com/slides?q=x",
+      "expected": null
+    },
+    {
+      "id": "reject-31",
+      "input": "https://example.com/slides#x",
+      "expected": null
+    },
+    {
+      "id": "reject-32",
+      "input": "//example.com/slides",
+      "expected": null
+    },
+    {
+      "id": "reject-33",
+      "input": "example.com/slides",
+      "expected": null
+    },
+    {
+      "id": "reject-34",
+      "input": "ftp://example.com/",
+      "expected": null
+    },
+    {
+      "id": "reject-35",
+      "input": "http://example.com/slides",
+      "expected": null
+    },
+    {
+      "id": "reject-36",
+      "input": "http://127.1/",
+      "expected": null
+    },
+    {
+      "id": "reject-37",
+      "input": "http://2130706433/",
+      "expected": null
+    },
+    {
+      "id": "reject-38",
+      "input": "http://0177.0.0.1/",
+      "expected": null
+    },
+    {
+      "id": "reject-39",
+      "input": "http://0x7f000001/",
+      "expected": null
+    },
+    {
+      "id": "reject-40",
+      "input": "http://localhost./",
+      "expected": null
+    },
+    {
+      "id": "reject-41",
+      "input": "http://localhost.evil/",
+      "expected": null
+    },
+    {
+      "id": "reject-42",
+      "input": "http://[0:0:0:0:0:0:0:1]/",
+      "expected": null
+    },
+    {
+      "id": "reject-43",
+      "input": "http://[::ffff:127.0.0.1]/",
+      "expected": null
+    },
+    {
+      "id": "reject-44",
+      "input": "https://127.1/",
+      "expected": null
+    },
+    {
+      "id": "reject-45",
+      "input": "https://example.com:65536/",
+      "expected": null
+    },
+    {
+      "id": "reject-46",
+      "input": "https://example.com:/",
+      "expected": null
+    },
+    {
+      "id": "reject-47",
+      "input": "https:///slides",
+      "expected": null
+    },
+    {
+      "id": "reject-48",
+      "input": "https://example.com/a:b",
+      "expected": null
+    },
+    {
+      "id": "reject-49",
+      "input": "https://example.com/a@b",
+      "expected": null
+    },
+    {
+      "id": "reject-50",
+      "input": "https://example.com/a+b",
+      "expected": null
+    },
+    {
+      "id": "reject-51",
+      "input": "https://example.com/a;b",
+      "expected": null
+    }
+  ]
+}

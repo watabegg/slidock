@@ -9,7 +9,7 @@ use commands::Runtime;
 use slive::{
     auth_transport,
     config::{self, Playback},
-    paths, server,
+    paths, server, site_url,
 };
 use slive_core::Controller;
 use std::{collections::HashMap, path::PathBuf};
@@ -118,8 +118,11 @@ fn run() -> Result<(), String> {
             user_config.as_deref().map(|path| path.display().to_string()).unwrap_or_else(|| "OS の設定ディレクトリを取得できませんでした。--config を指定してください。".into())
         )
     })?;
+    let base_path = loaded.viewer_base_path().to_owned();
+    let player_schema_version = loaded.player_schema_version();
+    let decks = loaded.viewer_decks();
+    let controller = Controller::new(decks.clone()).expect("invalid deck bounds");
     let file_config = loaded.config;
-    let controller = Controller::new(file_config.decks.clone()).expect("invalid deck bounds");
     let (site, remote_origin) = match loaded.playback {
         Playback::Local { site_root } => (Some(site_root), None),
         Playback::Remote { origin } => (None, Some(origin)),
@@ -141,9 +144,7 @@ fn run() -> Result<(), String> {
     }
     let viewer_origin = if let Some(origin) = remote_origin.as_deref() {
         match file_config.auth_headers_file.as_deref() {
-            Some(file) => {
-                auth_transport::start(origin, file).expect("authenticated transport failed")
-            }
+            Some(file) => auth_transport::start(origin, &base_path, decks.clone(), file)?,
             None => origin.to_string(),
         }
     } else if std::env::var("NATIVE_POC_TRANSPORT").as_deref() == Ok("protocol") {
@@ -151,43 +152,74 @@ fn run() -> Result<(), String> {
     } else {
         server::start_loopback(
             site.clone().expect("local playback needs a site root"),
-            file_config.decks.clone(),
+            base_path.clone(),
+            decks.clone(),
             DECK_BRIDGE,
         )
         .expect("loopback asset listener failed")
     };
     println!("TRANSPORT {viewer_origin}");
     let protocol_site = site.clone();
-    let decks = file_config.decks.clone();
+    let protocol_base = base_path.clone();
+    let protocol_decks = decks.clone();
+    let navigation_origin = viewer_origin.clone();
+    let navigation_base = base_path.clone();
     tauri::Builder::default()
         .manage(Runtime::new(
             controller,
             viewer_origin,
+            base_path,
+            player_schema_version,
             config_path,
             base_config_path,
             notes,
             remote_origin,
         ))
         .register_uri_scheme_protocol("deck", move |_context, request| {
-            let result = match protocol_site.as_deref() {
-                Some(site) => server::serve(site, request.uri().path(), &decks, DECK_BRIDGE),
-                None => Err("deck:// asset serving is disabled for a remote viewer origin".into()),
-            };
+            let uri = request.uri();
+            if protocol_site.is_some()
+                && let Some(location) = server::directory_redirect(
+                    uri.path_and_query()
+                        .map_or(uri.path(), |value| value.as_str()),
+                    &protocol_base,
+                    &protocol_decks,
+                )
+            {
+                return tauri::http::Response::builder()
+                    .status(301)
+                    .header("Location", location)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+            let result = protocol_site
+                .as_deref()
+                .ok_or("local site is disabled".to_string())
+                .and_then(|site| {
+                    server::serve(
+                        site,
+                        uri.path(),
+                        &protocol_base,
+                        &protocol_decks,
+                        DECK_BRIDGE,
+                    )
+                });
             match result {
-                Ok((body, content_type)) => tauri::http::Response::builder()
-                    .header("Content-Type", content_type)
-                    .header("Cache-Control", "no-store")
-                    .header("Access-Control-Allow-Origin", "*")
-                    .body(body)
-                    .unwrap(),
-                Err(error) => {
-                    println!("ASSET_ERROR {} {error}", request.uri());
-                    tauri::http::Response::builder()
-                        .status(404)
-                        .header("Content-Type", "text/plain")
-                        .body(error.into_bytes())
-                        .unwrap()
+                Ok((body, content_type)) => {
+                    let mut response = tauri::http::Response::builder()
+                        .header("Content-Type", content_type)
+                        .header("Cache-Control", "no-store")
+                        .header("Access-Control-Allow-Origin", "*");
+                    if player_schema_version == 3 && content_type.starts_with("text/html") {
+                        response = response
+                            .header("Content-Security-Policy", server::CONTENT_SECURITY_POLICY);
+                    }
+                    response.body(body).unwrap()
                 }
+                Err(_) => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain")
+                    .body(b"Asset not found".to_vec())
+                    .unwrap(),
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -273,6 +305,15 @@ fn run() -> Result<(), String> {
                 slive::preferences::Theme::Dark => Some(tauri::Theme::Dark),
                 slive::preferences::Theme::System => None,
             };
+            let allow_navigation = move |url: &reqwest::Url| {
+                site_url::allows_bundled_viewer(url)
+                    || site_url::allows_viewer_navigation(
+                        url,
+                        &navigation_origin,
+                        &navigation_base,
+                        &decks,
+                    )
+            };
             let presenter = WebviewWindowBuilder::new(
                 app,
                 "presenter",
@@ -283,6 +324,7 @@ fn run() -> Result<(), String> {
             .theme(theme)
             .decorations(false)
             .inner_size(1180., 820.)
+            .on_navigation(allow_navigation.clone())
             .build()?;
             let audience = WebviewWindowBuilder::new(
                 app,
@@ -296,6 +338,7 @@ fn run() -> Result<(), String> {
             .visible(false)
             .focused(false)
             .inner_size(960., 600.)
+            .on_navigation(allow_navigation)
             .build()?;
             #[cfg(target_os = "linux")]
             {

@@ -1,7 +1,9 @@
 pub mod auth_transport;
 pub mod config;
 pub mod paths;
+mod player;
 pub mod server;
+pub mod site_url;
 
 pub mod catalog;
 

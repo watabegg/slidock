@@ -15,6 +15,8 @@ pub(crate) struct Runtime {
     pub(crate) slideshow: Mutex<crate::slideshow::Slideshow>,
     pub(crate) presenter_window: Mutex<Option<crate::window::PresenterWindowState>>,
     viewer_origin: String,
+    viewer_base_path: String,
+    player_schema_version: u64,
     pub(crate) config_path: PathBuf,
     base_config_path: PathBuf,
     notes: Mutex<HashMap<String, LocalNotesDocument>>,
@@ -31,6 +33,8 @@ impl Runtime {
     pub(crate) fn new(
         controller: Controller,
         viewer_origin: String,
+        viewer_base_path: String,
+        player_schema_version: u64,
         config_path: PathBuf,
         base_config_path: PathBuf,
         notes: HashMap<String, LocalNotesDocument>,
@@ -41,6 +45,8 @@ impl Runtime {
             slideshow: Mutex::default(),
             presenter_window: Mutex::default(),
             viewer_origin,
+            viewer_base_path,
+            player_schema_version,
             config_path,
             base_config_path,
             notes: Mutex::new(notes),
@@ -66,9 +72,12 @@ pub(crate) struct Snapshot {
     deck_switch: DeckSwitch,
     decks: Vec<Deck>,
     viewer_origin: String,
+    viewer_base_path: String,
+    player_schema_version: u64,
     notes_available: bool,
     notes_mode: &'static str,
     source_origin: Option<String>,
+    source_base_path: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +156,8 @@ pub(crate) fn snapshot(
         deck_switch: c.deck_switch.clone(),
         decks: c.decks.clone(),
         viewer_origin: state.viewer_origin.clone(),
+        viewer_base_path: state.viewer_base_path.clone(),
+        player_schema_version: state.player_schema_version,
         notes_available,
         notes_mode: if state.remote_origin.is_some() {
             "sidecar"
@@ -154,6 +165,10 @@ pub(crate) fn snapshot(
             "markdown"
         },
         source_origin: state.remote_origin.clone(),
+        source_base_path: state
+            .remote_origin
+            .as_ref()
+            .map(|_| state.viewer_base_path.clone()),
     })
 }
 fn remote_note_identity(
@@ -171,7 +186,9 @@ fn remote_note_identity(
     if page == 0 || page > deck.click_totals.len() {
         return Err("page outside deck".into());
     }
-    Ok((format!("{origin}/{deck_id}/{page}"), deck.revision.clone()))
+    let key =
+        slive_core::sidecar_notes::remote_note_key(origin, &state.viewer_base_path, deck_id, page);
+    Ok((key, deck.revision.clone()))
 }
 #[tauri::command]
 pub(crate) fn transition(
@@ -751,9 +768,10 @@ pub(crate) async fn catalog_page(
 ) -> Result<String, String> {
     require_presenter(&window)?;
     let origin = state.viewer_origin.clone();
+    let base_path = state.viewer_base_path.clone();
     let config = state.config_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        slive::catalog::load(&origin, &config, cursor.as_deref())
+        slive::catalog::load(&origin, &base_path, &config, cursor.as_deref())
     })
     .await
     .map_err(|_| "catalog task failed".to_owned())?
@@ -909,6 +927,9 @@ mod role_tests {
             ),
         ];
         let registered: BTreeSet<_> = include_str!("main.rs")
+            .split_once("fn run()")
+            .unwrap()
+            .1
             .split_once("tauri::generate_handler![")
             .unwrap()
             .1
