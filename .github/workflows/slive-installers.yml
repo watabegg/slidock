@@ -73,12 +73,10 @@ jobs:
             apps/slive/target
           key: cargo-installers-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/slive/**/Cargo.toml', 'apps/slive/Cargo.lock') }}-${{ github.sha }}
           restore-keys: cargo-installers-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/slive/**/Cargo.toml', 'apps/slive/Cargo.lock') }}-
-      - name: Build packages, prepare local fixtures and build UI
+      - name: Build Slive UI
         run: |
-          pnpm build:packages
-          export SLIDOCK_PACKAGES_BUILT=1
-          pnpm build:slidock:fixtures
-          pnpm slive:prepare
+          pnpm --filter @slidock/protocol build
+          pnpm --filter @slidock/slidock build:client
           pnpm build:slive-ui
       - name: Test Rust core and host logic on both platforms
         run: cargo test --locked --manifest-path apps/slive/Cargo.toml -p slive-core -p slive
