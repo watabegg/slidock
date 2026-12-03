@@ -390,3 +390,9 @@ Node 側では、ノンブロッキング取得の競合時に `CONFIG_LOCKED` �
 - **Linux デスクトップ ID とテンプレート（F2）**:
   - Tauri CLI 2.13.0 の bundler は `settings.product_name() + ".desktop"` を出力名に用いるため、主設定の `productName=Slive` は変更せず、Linux 専用設定 `apps/slive/src-tauri/tauri.linux.conf.json` で `productName=io.github.watabegg.slive` と `bundle.linux.deb.desktopTemplate=Slive.desktop` を指定し、`apps/slive/src-tauri/Slive.desktop` で表示名 `Name=Slive` および `StartupWMClass=slive` を維持する構成とした。
   - 理由: Tauri 依存の改変やパッケージ後加工を避け、標準機構のみで Linux の `.desktop` ファイル名をアプリケーション ID と一致させるため。テンプレート拡張子は oxfmt による HTML 誤認を防ぐため `.desktop` とした。
+
+## 41. Slive インストーラーの最小ビルドと Windows パス境界（2026-12-03）
+
+GitHub Actions「Slive installers」の失敗（Linux での fixture ビルド時の Chromium 欠損、Windows での `D:\...` テーマパスによる Slidev resolver 失敗）に対し、`.github/workflows/slive-installers.yml` へ Chromium を追加するのではなく、インストーラー生成に必要な `@slidock/protocol`、`@slidock/slidock`（`build:client`）、`build:slive-ui` の 3 ステップのみを実行する最小構成へ改めた。`docs/DECISIONS.md` 第 38 節の「サンプルデッキ・Node.js/CLI を同梱しない」方針および `tauri.conf.json`（`bundle.resources` なし）と整合しており、不要な fixture ビルドと `pnpm slive:prepare` の実行を外した。あわせて、`@slidev/cli`（52.15.2 / 53.0.0）の resolver 仕様に合わせて `packages/slidev-adapter/src/runtime.ts` の `resolveOptions` ラッパーで `theme` を `/` 区切りへ正規化し、`static-runtime.ts` や `graph.mjs` 等で Vite ID とネイティブパスの不一致および生成 `import` / 相対アセットパスを `/` へ統一した。
+
+検証結果の詳細は [installer-ci-fix.json](results/installer-ci-fix.json) に記録している。Linux 環境での `pnpm check`（520 pass / 11 skipped / 0 fail）、`slidev-adapter`（21 pass）、`slidock`（88 pass）、Rust non-desktop テスト（68 pass / 1 ignored）、および最小 UI ビルドの 9 ファイル出力を確認した一方、Windows 実機での MSVC / WebView2 / NSIS ビルドと実行、Linux SDK あり環境での `deb` / `AppImage` 生成、GitHub Runner でのキャッシュ・artifact・draft release、および Windows 上での実 npm framework static build は未検証である。

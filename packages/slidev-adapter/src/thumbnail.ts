@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { normalizeModulePath } from './paths.js';
+import { posix } from 'node:path';
 
 const scaleSignature =
   'return Math.min(width.value / slideWidth.value, height.value / slideHeight.value)';
@@ -13,7 +14,8 @@ export function patchThumbnailScale({
   id: string;
   clientRoot: string;
 }): string | undefined {
-  if (id !== join(clientRoot, 'internals/SlideContainer.vue')) return;
+  id = normalizeModulePath(id);
+  if (id !== posix.join(normalizeModulePath(clientRoot), 'internals/SlideContainer.vue')) return;
   if (code.split(scaleSignature).length !== 2)
     throw new Error(`Slidev thumbnail scale signature changed: ${id}`);
   return code.replace(

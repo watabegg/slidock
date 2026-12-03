@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { normalizeModulePath } from '@slidock/slidev-adapter/runtime';
 import { join } from 'node:path';
 
 export const frontendEntryId = '/@slidock/home-entry.js';
@@ -22,12 +23,13 @@ export function createFrontendEntryPlugin(getOptions) {
     load(id) {
       if (id !== frontendEntryResolvedId) return;
       const { frontendEntry, frontendRoot } = getOptions();
-      if (!frontendEntry.endsWith('.vue')) return `import ${JSON.stringify(frontendEntry)};`;
+      if (!frontendEntry.endsWith('.vue'))
+        return `import ${JSON.stringify(normalizeModulePath(frontendEntry))};`;
       return [
         `import { createApp } from 'vue';`,
-        `import Page from ${JSON.stringify(frontendEntry)};`,
-        `import ${JSON.stringify(join(frontendRoot, 'style.css'))};`,
-        `import ${JSON.stringify(join(frontendRoot, 'site.css'))};`,
+        `import Page from ${JSON.stringify(normalizeModulePath(frontendEntry))};`,
+        `import ${JSON.stringify(normalizeModulePath(join(frontendRoot, 'style.css')))};`,
+        `import ${JSON.stringify(normalizeModulePath(join(frontendRoot, 'site.css')))};`,
         `createApp(Page).mount('#app');`,
       ].join('\n');
     },

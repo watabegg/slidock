@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
@@ -76,6 +76,39 @@ test('runtime version gate rejects mismatched or unsupported CLI/client pairs', 
     () => assertSupportedVersions('54.0.0', '54.0.0'),
     /exact CLI\/client 52\.15\.2 or 53\.0\.0 pairs; found 54\.0\.0\/54\.0\.0/,
   );
+});
+
+test('all runtime consumers pass Windows themes to Slidev as paths and preserve other options', async () => {
+  for (const version of ['52.15.2', '53.0.0']) {
+    await withRuntimeFixture(
+      async (root) => {
+        const { api } = await resolveRuntime(root);
+        for (const theme of [
+          win32.join('D:\\a\\slidock', 'node_modules', '@slidev', 'theme-default'),
+          win32.join('\\\\server\\share', 'local-theme'),
+          '/Users/example/local-theme',
+          '/home/example/local-theme',
+          '@slidev/theme-default',
+          './local-theme',
+        ]) {
+          const options = { entry: 'slides.md', theme, withoutNotes: true };
+          const result = await api.resolveOptions(options, 'build');
+          assert.deepEqual(result, [{ ...options, theme: theme.replaceAll('\\', '/') }, 'build']);
+          assert.equal(options.theme, theme);
+        }
+        assert.deepEqual(await api.resolveOptions({ entry: 'slides.md' }, 'dev'), [
+          { entry: 'slides.md' },
+          'dev',
+        ]);
+      },
+      {
+        cliVersion: version,
+        clientVersion: version,
+        cliSource:
+          'export function resolveOptions(...args) { return args }\nexport function ViteSlidevPlugin() {}',
+      },
+    );
+  }
 });
 
 test('runtime loading reports package-pair and private CLI API mismatches clearly', async () => {

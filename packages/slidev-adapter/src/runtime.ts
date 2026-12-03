@@ -3,11 +3,17 @@ import { readFile, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SlidevParseSync } from './inspect-deck.js';
+import { normalizeModulePath } from './paths.js';
+
+export { normalizeModulePath } from './paths.js';
 
 export const supportedVersions = new Set(['52.15.2', '53.0.0']);
 
 export type SlidevCliApi = Record<string, unknown> & {
-  resolveOptions: (...args: unknown[]) => unknown;
+  resolveOptions: (
+    options: { theme?: string; [key: string]: unknown },
+    ...args: unknown[]
+  ) => unknown;
   ViteSlidevPlugin: (...args: unknown[]) => unknown;
 };
 
@@ -66,10 +72,22 @@ async function resolveSlidevInstallation(dependencyRoot: string): Promise<Slidev
 
 export async function resolveRuntime(dependencyRoot: string): Promise<SlidevRuntime> {
   const installation = await resolveSlidevInstallation(dependencyRoot);
-  const api = await import(pathToFileURL(installation.cliEntry).href);
+  const api = assertCliApi(
+    await import(pathToFileURL(installation.cliEntry).href),
+    installation.cliVersion,
+  );
   return {
     ...installation,
-    api: assertCliApi(api, installation.cliVersion),
+    api: {
+      ...api,
+      resolveOptions: (options, ...args) =>
+        api.resolveOptions(
+          options.theme === undefined
+            ? options
+            : { ...options, theme: normalizeModulePath(options.theme) },
+          ...args,
+        ),
+    },
   };
 }
 

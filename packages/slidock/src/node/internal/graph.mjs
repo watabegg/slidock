@@ -20,7 +20,11 @@ import {
   publicFrontmatter,
 } from './catalog.mjs';
 import { compileContract, stableJson } from './profile-contract.mjs';
-import { loadSlidevParser, resolveRuntime } from '@slidock/slidev-adapter/runtime';
+import {
+  loadSlidevParser,
+  normalizeModulePath,
+  resolveRuntime,
+} from '@slidock/slidev-adapter/runtime';
 import { nativePlayerManifest } from '@slidock/slidev-adapter/native-manifest';
 import { makeNativeUnsupportedForSubpath } from './native-base-path.mjs';
 import {
@@ -33,13 +37,15 @@ import {
 } from '@slidock/slidev-adapter/static-runtime';
 export async function buildGraph(job) {
   const groupJob = job.group || null;
-  const sourceRoot = resolve(job.sourceRoot);
-  const workDir = resolve(job.workDir);
-  const frontendRoot = resolve(job.frontendRoot);
-  const frontendEntry = resolve(job.frontendEntry ?? join(frontendRoot, 'home.ts'));
+  const sourceRoot = normalizeModulePath(resolve(job.sourceRoot));
+  const workDir = normalizeModulePath(resolve(job.workDir));
+  const frontendRoot = normalizeModulePath(resolve(job.frontendRoot));
+  const frontendEntry = normalizeModulePath(
+    resolve(job.frontendEntry ?? join(frontendRoot, 'home.ts')),
+  );
   const basePath = normalizeBasePath(job.basePath);
   const frontendModules = new Set([frontendEntry, frontendEntryId, frontendEntryResolvedId]);
-  const theme = resolve(groupJob?.profile.theme || job.theme);
+  const theme = normalizeModulePath(resolve(groupJob?.profile.theme || job.theme));
   const dependencyRoot = resolve(groupJob?.profile.dependencyRoot || job.dependencyRoot);
   const syncBootstrap = job.bootstrap !== 'tla';
   const artifactRoot = workDir;
@@ -55,7 +61,7 @@ export async function buildGraph(job) {
   const themePackage = JSON.parse(await readFile(join(theme, 'package.json'), 'utf8'));
   const publicTheme = `${themePackage.name}@${themePackage.version}`;
   const assetBase = groupJob?.assetBase || basePath;
-  const homeLink = join(frontendRoot, 'SlideHomeLink.vue');
+  const homeLink = normalizeModulePath(join(frontendRoot, 'SlideHomeLink.vue'));
   const ids = discovered.map((deck) => deck.id);
   const started = performance.now();
   const decks = [];
@@ -79,12 +85,14 @@ export async function buildGraph(job) {
     for (const slide of options.data.slides) stripPrivateSlideData(slide);
     // Upstream persists generated import-glob modules below userRoot. Keep
     // Keep generated loader modules in this job's work directory, away from sources.
-    options.userRoot = join(artifactRoot, 'cache', id);
+    options.userRoot = normalizeModulePath(join(artifactRoot, 'cache', id));
     await mkdir(options.userRoot, { recursive: true });
     const plugins = (await ViteSlidevPlugin(options)).flat(Infinity).filter(Boolean);
     const sourceIds = new Set(
       options.data.slides.flatMap((slide, i) =>
-        ['md', 'frontmatter'].map((type) => `${slide.source.filepath}__slidev_${i + 1}.${type}`),
+        ['md', 'frontmatter'].map(
+          (type) => `${normalizeModulePath(slide.source.filepath)}__slidev_${i + 1}.${type}`,
+        ),
       ),
     );
     decks.push({
@@ -158,7 +166,7 @@ export const deckBase = deckId ? siteBase + deckId.split('/').map(encodeURICompo
       if (id === '/@lab/entry')
         return `
 import { deckIds, deckId } from '/@lab/selection';
-import { showStartupError } from ${JSON.stringify(join(frontendRoot, 'startup-error.ts'))};
+import { showStartupError } from ${JSON.stringify(normalizeModulePath(join(frontendRoot, 'startup-error.ts')))};
 ${
   syncBootstrap
     ? `async function boot() {
@@ -343,7 +351,7 @@ else {`
       theme: publicTheme,
       profile: groupJob?.assignments[deck.id] || 'default',
       title: deck.title ?? deck.options.data.config.title,
-      sourcePath: relative(sourceRoot, deck.options.entry),
+      sourcePath: normalizeModulePath(relative(sourceRoot, deck.options.entry)),
       entry: withBasePath(basePath, `/${encodeDeckPath(deck.id)}/1`),
       pages: deck.options.data.slides.length,
       assets: deckAssets.get(deck.id),
@@ -443,7 +451,7 @@ else {`
         if (bytes.includes(Buffer.from('PRIVATE_NOTE_')))
           throw new Error(`Private notes leaked: ${path}`);
         files.push({
-          path: relative(outDir, path),
+          path: normalizeModulePath(relative(outDir, path)),
           rawBytes: bytes.length,
           gzipBytes: gzipSync(bytes).length,
         });

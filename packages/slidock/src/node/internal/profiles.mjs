@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
+import { normalizeModulePath } from '@slidock/slidev-adapter/runtime';
 import { categoriesForDecks } from './catalog.mjs';
 import { buildGraph } from './graph.mjs';
 import { buildEmptyCollection } from './empty.mjs';
@@ -69,7 +70,7 @@ async function measureSite(site) {
         if (bytes.includes(Buffer.from('PRIVATE_NOTE_')))
           throw new Error(`Private notes leaked: ${file}`);
         files.push({
-          path: relative(site, file),
+          path: normalizeModulePath(relative(site, file)),
           rawBytes: bytes.length,
           gzipBytes: gzipSync(bytes).length,
         });

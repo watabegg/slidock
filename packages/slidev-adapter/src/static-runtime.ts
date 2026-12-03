@@ -1,4 +1,5 @@
-import { dirname, join, resolve } from 'node:path';
+import { normalizeModulePath } from './paths.js';
+import { dirname, posix, resolve } from 'node:path';
 import { patchThumbnailScale } from './thumbnail.js';
 
 export type SlideForSanitizing = {
@@ -59,7 +60,7 @@ export function patchSlidevImageImports(
   );
   const imports = paths.map(
     (path, index) =>
-      `import __labImage${index} from ${JSON.stringify(resolve(dirname(filepath), path) + '?url&no-inline')};`,
+      `import __labImage${index} from ${JSON.stringify(normalizeModulePath(resolve(dirname(filepath), path)) + '?url&no-inline')};`,
   );
   // Slidev 52 omits preload metadata. Layout-specific keys such as imageLeft
   // can still need imports even when Slidev found no preloadable images.
@@ -95,12 +96,16 @@ export function patchStaticRuntimeModule({
   id: string;
   clientRoot: string;
 }): string | undefined {
+  id = normalizeModulePath(id);
   const thumbnail = patchThumbnailScale({ code, id, clientRoot });
   if (thumbnail !== undefined) return thumbnail;
-  const mainFile = join(clientRoot, 'setup/main.ts');
-  const envFile = join(clientRoot, 'env.ts');
-  const rootFile = join(clientRoot, 'setup/root.ts');
-  const preloadImagesFile = join(clientRoot, 'composables/usePreloadImages.ts');
+  const mainFile = posix.join(normalizeModulePath(clientRoot), 'setup/main.ts');
+  const envFile = posix.join(normalizeModulePath(clientRoot), 'env.ts');
+  const rootFile = posix.join(normalizeModulePath(clientRoot), 'setup/root.ts');
+  const preloadImagesFile = posix.join(
+    normalizeModulePath(clientRoot),
+    'composables/usePreloadImages.ts',
+  );
 
   if (id === preloadImagesFile) {
     let transformed = code.replaceAll('import.meta.env.BASE_URL', '__labDeckBase');
