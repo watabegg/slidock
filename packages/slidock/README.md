@@ -1,56 +1,97 @@
-# Slidock
+English | [日本語](README.ja.md)
 
-複数の Slidev 資料の共通バンドルと Web フロントエンド API を提供するフレームワークです。互換性のある資料間でモジュールを共有し、異なるテーマや設定の資料は分けてビルドします。
+# @slidock/slidock
 
-## 公開エントリーポイント
+A framework that generates a shared bundle from multiple Slidev decks, builds them as a static site, and provides a home page listing the decks along with a Web frontend API. It shares modules across compatible decks and builds decks with different themes or settings separately.
 
-| import 元 | 用途 |
+Because the default `static` mode emits an HTML file for each page (`ID/index.html`, `ID/N/index.html`), the output can be deployed to GitHub Pages or a subpath (such as `/slides/`) without SPA fallbacks or rewrites.
+
+Requires Node.js `>= 24.22.1`. Supported Slidev versions are `52.15.2` and `53.0.0`.
+
+## Installation and Minimal Example
+
+Create and start a new project.
+
+```bash
+npm exec --package=@slidock/slidock -- slidock create my-slides
+cd my-slides
+npm install
+npm run dev
+```
+
+Add it to an existing directory.
+
+```bash
+npm install -D @slidock/slidock
+npx slidock create .
+npx slidock dev
+```
+
+Build the static site to `dist/` and preview it at `http://127.0.0.1:4174`.
+
+```bash
+npx slidock build
+npx slidock preview
+```
+
+### Configuration File (`slidock.config.ts`)
+
+```ts
+import { defineConfig } from '@slidock/slidock';
+
+export default defineConfig({
+  basePath: '/slides/',
+  home: {
+    title: '資料一覧',
+  },
+});
+```
+
+### Customizing the Home Screen (`pages/index.vue`)
+
+When you add `pages/index.vue`, Slidock loads it as a custom home page without requiring `main.ts` or `createApp`.
+
+```vue
+<script setup lang="ts">
+import { SlidockHome, useCatalog } from '@slidock/slidock/frontend';
+
+const { catalog, pending, error, reload } = useCatalog();
+</script>
+
+<template>
+  <SlidockHome :catalog="catalog" :pending="pending" :error="error" @retry="reload" />
+</template>
+```
+
+## Entry Points
+
+| Import Path | Purpose |
 | --- | --- |
-| `@slidock/slidock`（`/node` 別名） | `defineConfig`、`loadProject`、`buildHub`、`devHub`、設定の正規化、サムネイル生成 |
-| `@slidock/slidock/serve` | 静的成果物のローカル配信 |
-| `@slidock/slidock/client` | カタログ取得、公開ジョブの状態取得 |
-| `@slidock/slidock/frontend` | `SlidockHome`、`SlideCard`、`CategoryNav`、`useCatalog`、互換マウント API |
-| `@slidock/slidock/frontend/style.css` | コンポーネントのスタイル（明示 import） |
-| `@slidock/slidock/frontend/site.css` | ページ全体のリセット（任意 import） |
-| `@slidock/slidock/frontend/job-status.css` | 公開ジョブ画面のスタイル |
-| `@slidock/slidock/icon.svg` | Slidock アイコン |
+| `@slidock/slidock` (`/node` alias) | `defineConfig`, `loadProject`, `buildHub`, `devHub`, `normalizeHubConfig`, `HubBuildError`, `generateThumbnails` |
+| `@slidock/slidock/cli` | Project CLI runner `runProjectCli` (also bundles the `slidock` command) |
+| `@slidock/slidock/serve` | Local serving of static artifacts (`createServer` and related utilities) |
+| `@slidock/slidock/client` | Catalog fetching (`getCatalog`, `createCatalogClient`, `createHttpCatalogSource`, `createPaginatedCatalogSource`, `selectCatalogDecks`, `getSiteBasePath`) and publication job client |
+| `@slidock/slidock/frontend` | Vue components (`SlidockHome`, `SlideCard`, `CategoryNav`), `useCatalog`, and mount APIs (`mountHub`, `mountNavigation`, `mountJobStatus`) |
+| `@slidock/slidock/frontend/style.css` | Component styles (explicit import) |
+| `@slidock/slidock/frontend/site.css` | Page-wide reset styles (optional import) |
+| `@slidock/slidock/frontend/job-status.css` | Styles for the publication job screen |
+| `@slidock/slidock/icon.svg` | Slidock icon |
 
-新しい設定と `create` / `dev` / `build` / `preview` / `check` の使い方は [フレームワーク利用ガイド](https://github.com/watabegg/slidock/blob/main/docs/guides/framework.md) を参照してください。ライセンスは [MIT](https://github.com/watabegg/slidock/blob/main/packages/slidock/LICENSE) です。
+## Documentation
 
-利用方法は [Node API](https://github.com/watabegg/slidock/blob/main/docs/guides/slidock-service.md)、[Web フロントエンド API](https://github.com/watabegg/slidock/blob/main/docs/guides/web-customization.md)、[公開ジョブ](https://github.com/watabegg/slidock/blob/main/docs/guides/publication-jobs.md) を参照してください。
+- [Framework Usage Guide (Japanese)](https://github.com/watabegg/slidock/blob/main/docs/guides/framework.md)
+- [Automatic Vue Home and Subpath Serving (Japanese)](https://github.com/watabegg/slidock/blob/main/docs/guides/pages-subpath.md)
+- [Web Frontend Customization (Japanese)](https://github.com/watabegg/slidock/blob/main/docs/guides/web-customization.md)
+- [Node API Guide (Japanese)](https://github.com/watabegg/slidock/blob/main/docs/guides/slidock-service.md)
+- [Publication Jobs Guide (Japanese)](https://github.com/watabegg/slidock/blob/main/docs/guides/publication-jobs.md)
+- [0.2.0 Release Notes (Japanese)](https://github.com/watabegg/slidock/blob/main/docs/releases/0.2.0.md)
 
-## 配信モードとサブパス配置（0.2.0）
+## Related Packages
 
-0.2.0 の既定は `nativePlayback: 'static'`、`basePath: '/'` です（JSON / TS 設定 / Node API 共通。`hub.config.json` でも `nativePlayback` の既定は `'static'`）。`static` では全 Web デッキに `ID/index.html`（1 ページ目への別名）と `ID/N/index.html`（各有効ページ）を物理出力し、GitHub Pages や任意の静的ホストで SPA フォールバックやリライトなしにサブパス配置（例: `basePath: '/slides/'`）できます。
+- [`@slidock/protocol`](https://www.npmjs.com/package/@slidock/protocol) — Shared data contracts, validators, and iframe bridge
+- [`@slidock/slidev-adapter`](https://www.npmjs.com/package/@slidock/slidev-adapter) — Slidev analysis and runtime adapter
+- [Slidock Repository / Slive Desktop App](https://github.com/watabegg/slidock)
 
-`static` では配置先の `basePath` に合わせてビルドし、別パスへ移設する場合は `basePath` を変更して再ビルドします。`static`（native-player v3 / Config 2）への接続には Slive 0.2.0 が必須です。Slive 0.1.x を継続利用するルート専用構成向けには `nativePlayback: 'legacy'` と `basePath: '/'` の組み合わせも選択できますが（`legacy` と非ルート `basePath` の組み合わせはエラー）、本番ホスト側で各デッキのエントリへの history rewrite が必要です。新 Slive 0.2.0 は v1 / v2 / v3 のすべてを読み取れます。詳細は [サブパス配信ガイド](https://github.com/watabegg/slidock/blob/main/docs/guides/pages-subpath.md) を参照してください。
+## License
 
-## リポジトリ内で動かす
-
-以下はリポジトリのルートから実行します。
-
-```sh
-# 公式テーマの利用例をホットリロード付きで起動（localhost:4174）
-pnpm dev:slidock
-
-# 同じ利用例を静的ビルドして配信
-pnpm build:slidock
-pnpm preview:slidock
-
-# 共有バンドルの回帰用フィクスチャ
-pnpm build:slidock:fixtures
-pnpm verify:slidock:fixtures
-```
-
-公式デモのソースは `examples/official-themes/`、回帰用データは `examples/fixtures/` です。開発サーバーは資料ごとの Slidev 開発ランタイムを使います。共通バンドルの生成は静的ビルドの経路で確認します。
-
-公開マニフェストにはローカルのソースパスや発表者ノートを含めず、Slive の準備には非公開ビルドレシートを使います。既定テーマはインストール済みの `@slidev/theme-default` です。テーマ指定やブラウザの準備は [開発ガイド](https://github.com/watabegg/slidock/blob/main/docs/DEVELOPMENT.md) を参照してください。
-
-## 検証
-
-```sh
-pnpm --filter @slidock/slidock typecheck
-pnpm --filter @slidock/slidock test
-```
-
-実施済みの範囲と制限事項は [検証記録](https://github.com/watabegg/slidock/blob/main/docs/results/README.md) を参照してください。
+[MIT License](https://github.com/watabegg/slidock/blob/main/packages/slidock/LICENSE)
