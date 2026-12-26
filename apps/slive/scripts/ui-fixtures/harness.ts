@@ -1,4 +1,4 @@
-// Renders the Slive views from a mock view model. Bundled by ../ui-fixture.mjs; never shipped.
+// Renders the Slive views from a mock view model. Bundled by ../ui-fixture.ts; never shipped.
 import type { LibraryViewModel, PresenterViewModel } from '../../src/contract';
 import { mountForwardCursor, showForwardCursor } from '../../src/forward-cursor';
 import { renderLibrary } from '../../src/library-view';

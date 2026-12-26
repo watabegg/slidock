@@ -12,12 +12,12 @@
       "import": "./dist/contracts/index.js"
     },
     "./bridge": "./dist/deck-bridge.js",
-    "./build": "./scripts/build.mjs"
+    "./build": "./scripts/build.ts"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "pnpm build && node --test tests/*.test.mjs"
+    "test": "pnpm build && node --test tests/*.test.ts"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
@@ -25,7 +25,7 @@
   },
   "files": [
     "dist",
-    "scripts/build.mjs",
+    "scripts/build.ts",
     "src",
     "tsconfig.json",
     "tsconfig.build.json"
