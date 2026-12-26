@@ -16,7 +16,7 @@ Slidev 資料を発表者用画面とスライドショー画面の 2 画面で�
 
 ## インストール
 
-[GitHub Releases](https://github.com/watabegg/slidock/releases)（`slive-v0.2.0`）からインストーラーを入手できます。
+[GitHub Releases](https://github.com/watabegg/slidock/releases)（`slive-v0.2.1`）からインストーラーを入手できます。
 
 - **Linux**: `.deb` / `AppImage`（Ubuntu 24.04 向けビルド）
 - **Windows**: NSIS インストーラー（`.exe`）。WebView2 ランタイムは自動で導入されます。コード署名未設定のため、SmartScreen の警告が表示される場合があります。
@@ -27,7 +27,7 @@ Slidev 資料を発表者用画面とスライドショー画面の 2 画面で�
 - Linux: `~/.config/io.github.watabegg.slive/local-config.json`（`$XDG_CONFIG_HOME` 対応）
 - Windows: `%APPDATA%\io.github.watabegg.slive\local-config.json`
 
-既知の制約として、Windows 実機環境および物理 2 画面環境での動作は未検証です。また、クリック操作は単純な `v-click` 構文のみに対応します。互換性や制限事項の詳細は [0.2.0 リリースノート](../../docs/releases/0.2.0.md) および [TODO.md](../../TODO.md) を参照してください。
+Windows は Windows 11 の仮想マシン（画面 1 枚）で動作を確認しています。物理 2 画面環境での動作は未検証です。また、クリック操作は単純な `v-click` 構文のみに対応します。互換性や制限事項の詳細は [0.2.0 リリースノート](../../docs/releases/0.2.0.md) および [TODO.md](../../TODO.md) を参照してください。
 
 ## ソースからのビルドと実行
 

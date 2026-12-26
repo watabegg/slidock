@@ -16,7 +16,7 @@ A desktop app built with Rust and Tauri for presenting Slidev decks across two v
 
 ## Installation
 
-Installers are available from [GitHub Releases](https://github.com/watabegg/slidock/releases) (`slive-v0.2.0`).
+Installers are available from [GitHub Releases](https://github.com/watabegg/slidock/releases) (`slive-v0.2.1`).
 
 - **Linux** — `.deb` / `AppImage` (built for Ubuntu 24.04)
 - **Windows** — NSIS installer (`.exe`). The WebView2 runtime is installed automatically. Because code signing is not configured, a SmartScreen warning may appear.
@@ -27,7 +27,7 @@ The configuration file is written to the standard OS location.
 - Linux `~/.config/io.github.watabegg.slive/local-config.json` (supports `$XDG_CONFIG_HOME`)
 - Windows `%APPDATA%\io.github.watabegg.slive\local-config.json`
 
-Behavior on physical Windows hardware and physical dual-monitor setups has not been verified yet, and click steps only support simple `v-click` syntax. See the [0.2.0 Release Notes (Japanese)](../../docs/releases/0.2.0.md) and [TODO.md (Japanese)](../../TODO.md) for compatibility and limitation details.
+On Windows, Slive has been verified on a Windows 11 virtual machine with a single display. Physical dual-monitor setups have not been verified yet, and click steps only support simple `v-click` syntax. See the [0.2.0 Release Notes (Japanese)](../../docs/releases/0.2.0.md) and [TODO.md (Japanese)](../../TODO.md) for compatibility and limitation details.
 
 ## Building and Running from Source
 

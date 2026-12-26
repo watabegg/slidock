@@ -52,7 +52,7 @@ npm run preview
 
 ### Slive（デスクトップアプリ）
 
-[GitHub Releases](https://github.com/watabegg/slidock/releases)（`slive-v0.2.0`）からインストーラーを入手できます。
+[GitHub Releases](https://github.com/watabegg/slidock/releases)（`slive-v0.2.1`）からインストーラーを入手できます。
 
 - **Linux**: `.deb` / `AppImage`
 - **Windows**: NSIS インストーラー（`.exe`）

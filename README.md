@@ -52,7 +52,7 @@ npm run preview
 
 ### Slive (Desktop App)
 
-Installers are available from [GitHub Releases](https://github.com/watabegg/slidock/releases) (`slive-v0.2.0`).
+Installers are available from [GitHub Releases](https://github.com/watabegg/slidock/releases) (`slive-v0.2.1`).
 
 - **Linux** — `.deb` / `AppImage`
 - **Windows** — NSIS installer (`.exe`)
