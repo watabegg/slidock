@@ -1,6 +1,6 @@
 # 開発の入口
 
-- 最初に `README.md`、`docs/DECISIONS.md`、`TODO.md` を読む。完了済み計画は `docs/archive/`、過去の実験記録は設計判断集から Git 履歴を参照する。
+- 最初に `README.md`、`docs/DECISIONS.md`、`TODO.md` を読む。完了済み計画と過去の実験記録は `docs/DECISIONS.md` の固定リンクから Git 履歴を参照する。
 - Slidock は複数の Slidev 資料の共通バンドルと Web フロントエンド API を提供するフレームワーク。本体は `packages/slidock/`、利用例は `examples/`、Slive は `apps/slive/`、共有仕様は `packages/protocol/`。
 - `pnpm dev:slidock` は `examples/official-themes/` のデモを起動する。Web アプリの新設やフレームワークの責務変更を前提にしない。
 - 元の `../slidev-lab` とテーマ `../slidev-watabegg` は変更しない。

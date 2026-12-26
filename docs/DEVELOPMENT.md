@@ -155,7 +155,7 @@ CARGO_BUILD_JOBS=2 cargo test --locked --manifest-path apps/slive/Cargo.toml -p 
 
 ## CI パイプラインと検証記録の扱い
 
-検査範囲を保ったまま CI の負荷と所要時間を減らすため、[.github/workflows/checks.yml](../.github/workflows/checks.yml) は `changes`、`portable`、`server`、`framework`、`rust-core`、`native` の 6 ジョブ構成としている。基本検査を毎回実行しつつ、変更内容に応じて重い検証対象だけを選択し、独立したスイートを並列に実行できる構成とした。機能ごとの検証一覧は [results/README.md](results/README.md) に、完了した計画は [archive/README.md](archive/README.md) にある。なお、`results/final-regression.json` は 2026-10-10 時点のローカルスナップショットであり、現在の CI 成功を証明するものではない。
+検査範囲を保ったまま CI の負荷と所要時間を減らすため、[.github/workflows/checks.yml](../.github/workflows/checks.yml) は `changes`、`portable`、`server`、`framework`、`rust-core`、`native` の 6 ジョブ構成としている。基本検査を毎回実行しつつ、変更内容に応じて重い検証対象だけを選択し、独立したスイートを並列に実行できる構成とした。機能ごとの検証一覧は [results/README.md](results/README.md) に、完了した[公開ジョブ計画](https://github.com/watabegg/slidock/blob/92779fd/docs/archive/README.md)は Git 履歴にある。なお、`results/final-regression.json` は 2026-10-10 時点のローカルスナップショットであり、現在の CI 成功を証明するものではない。
 
 ### ジョブ構成と変更検出
 
