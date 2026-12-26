@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   createFrontendEntryPlugin,
   frontendEntryResolvedId,
-} from '../dist/node/internal/frontend-entry.mjs';
+} from '../dist/node/internal/frontend-entry.js';
 
 test('generated frontend imports use Vite paths with Windows entry and stylesheet paths', () => {
   const frontendRoot = win32.join('D:\\a\\slidock', 'frontend');

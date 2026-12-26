@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildHub } from '../dist/node/build.js';
-import { fingerprintOfflineSite } from '../src/node/internal/fingerprint-offline.mjs';
+import { fingerprintOfflineSite } from '../dist/node/internal/fingerprint-offline.js';
 import { validatePlayerDocument } from '@slidock/protocol/contracts';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));

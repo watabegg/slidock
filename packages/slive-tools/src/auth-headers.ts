@@ -18,8 +18,8 @@ const FORBIDDEN_HEADERS = new Set([
   'upgrade',
 ]);
 
-function hasDuplicateJsonKeys(source) {
-  const containers = [];
+function hasDuplicateJsonKeys(source: string): boolean {
+  const containers: Array<{ kind: 'object'; keys: Set<string> } | { kind: 'array' }> = [];
 
   for (let index = 0; index < source.length; index += 1) {
     const character = source[index];
@@ -58,7 +58,7 @@ function hasDuplicateJsonKeys(source) {
   return false;
 }
 
-async function readFileBounded(fileHandle) {
+async function readFileBounded(fileHandle: import('node:fs/promises').FileHandle): Promise<Buffer> {
   const chunks = [];
   let total = 0;
 
@@ -75,24 +75,25 @@ async function readFileBounded(fileHandle) {
   return Buffer.concat(chunks, total);
 }
 
-function validateHeaderDocument(document, expectedOrigin, normalizeOrigin) {
+function validateHeaderDocument(
+  document: unknown,
+  expectedOrigin: string,
+  normalizeOrigin: (origin: string) => string,
+): Record<string, string> {
   if (document === null || typeof document !== 'object' || Array.isArray(document))
     throw new Error('authentication header file must contain a JSON object');
 
-  const documentKeys = Object.keys(document);
-  if (
-    documentKeys.length !== 2 ||
-    !Object.hasOwn(document, 'origin') ||
-    !Object.hasOwn(document, 'headers')
-  )
+  const doc = document as Record<string, unknown>;
+  const documentKeys = Object.keys(doc);
+  if (documentKeys.length !== 2 || !Object.hasOwn(doc, 'origin') || !Object.hasOwn(doc, 'headers'))
     throw new Error('authentication header file must contain only origin and headers');
-  if (typeof document.origin !== 'string')
+  if (typeof doc.origin !== 'string')
     throw new Error(
       'authentication header file origin must exactly match the normalized target origin',
     );
   let normalizedFileOrigin;
   try {
-    normalizedFileOrigin = normalizeOrigin(document.origin);
+    normalizedFileOrigin = normalizeOrigin(doc.origin as string);
   } catch {
     throw new Error('authentication header file origin must be a valid root origin');
   }
@@ -101,10 +102,11 @@ function validateHeaderDocument(document, expectedOrigin, normalizeOrigin) {
       'authentication header file origin must exactly match the normalized target origin',
     );
 
-  const sourceHeaders = document.headers;
-  if (sourceHeaders === null || typeof sourceHeaders !== 'object' || Array.isArray(sourceHeaders))
+  const rawHeaders = doc.headers;
+  if (rawHeaders === null || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders))
     throw new Error('authentication header file headers must be an object');
 
+  const sourceHeaders = rawHeaders as Record<string, unknown>;
   const names = Object.keys(sourceHeaders);
   if (names.length === 0) throw new Error('authentication header file headers must not be empty');
   if (names.length > MAX_HEADER_COUNT)
@@ -142,7 +144,11 @@ function validateHeaderDocument(document, expectedOrigin, normalizeOrigin) {
   return headers;
 }
 
-export async function readAuthHeadersFile(headersFile, expectedOrigin, normalizeOrigin) {
+export async function readAuthHeadersFile(
+  headersFile: string,
+  expectedOrigin: string,
+  normalizeOrigin: (origin: string) => string,
+): Promise<{ absolutePath: string; headers: Record<string, string> }> {
   if (typeof headersFile !== 'string' || headersFile.length === 0)
     throw new Error('--headers-file requires a non-empty path');
   if (typeof expectedOrigin !== 'string' || expectedOrigin.length === 0)
@@ -156,7 +162,7 @@ export async function readAuthHeadersFile(headersFile, expectedOrigin, normalize
     pathStat = await fs.lstat(absolutePath);
   } catch (error) {
     throw new Error(
-      `could not inspect authentication header file ${absolutePath} (${error.code ?? 'I/O error'})`,
+      `could not inspect authentication header file ${absolutePath} (${(error as NodeJS.ErrnoException).code ?? 'I/O error'})`,
     );
   }
   if (!pathStat.isFile()) throw new Error('authentication header file must be a regular file');
@@ -172,7 +178,7 @@ export async function readAuthHeadersFile(headersFile, expectedOrigin, normalize
     fileHandle = await fs.open(absolutePath, fsConstants.O_RDONLY | unixFlags);
   } catch (error) {
     throw new Error(
-      `could not open authentication header file ${absolutePath} (${error.code ?? 'I/O error'})`,
+      `could not open authentication header file ${absolutePath} (${(error as NodeJS.ErrnoException).code ?? 'I/O error'})`,
     );
   }
 

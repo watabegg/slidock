@@ -36,7 +36,7 @@ const rootSensitiveFiles = [
 
 const rootSensitiveDirectories = ['icons', 'public', 'setup', 'components', 'layouts', 'styles'];
 
-function hasNodeModulesPackages(root) {
+function hasNodeModulesPackages(root: string) {
   const directory = join(root, 'node_modules');
   if (!existsSync(directory)) return false;
   try {
@@ -48,7 +48,7 @@ function hasNodeModulesPackages(root) {
   }
 }
 
-function hasRootSensitiveInputs(root) {
+function hasRootSensitiveInputs(root: string) {
   return (
     rootSensitiveDirectories.some((name) => existsSync(join(root, name))) ||
     rootSensitiveFiles.some((name) => existsSync(join(root, name))) ||
@@ -56,7 +56,7 @@ function hasRootSensitiveInputs(root) {
   );
 }
 
-function packageContext(root) {
+function packageContext(root: string) {
   let directory = root;
   while (true) {
     if (existsSync(join(directory, 'package.json')) || hasNodeModulesPackages(directory))
@@ -67,7 +67,12 @@ function packageContext(root) {
   }
 }
 
-export function compileContract(options) {
+export function compileContract(options: {
+  userRoot?: string;
+  data: { config: Record<string, unknown>; features: unknown };
+  roots: string[];
+  clientRoot: string;
+}) {
   const contract = slidevCompileContract(options);
   const deckRoot = typeof options.userRoot === 'string' ? resolve(options.userRoot) : undefined;
   if (!deckRoot || hasRootSensitiveInputs(deckRoot)) return contract;

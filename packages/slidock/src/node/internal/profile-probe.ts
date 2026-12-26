@@ -4,11 +4,11 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
 import { checkStaticRouteSetup } from '@slidock/slidev-adapter/static-runtime';
-import { compileContract, stableJson } from './profile-contract.mjs';
+import { compileContract, stableJson } from './profile-contract.js';
 
-async function contentRevision(root) {
+async function contentRevision(root: string) {
   const hash = createHash('sha256');
-  async function walk(directory) {
+  async function walk(directory: string) {
     for (const entry of (await readdir(directory, { withFileTypes: true })).sort((a, b) =>
       a.name < b.name ? -1 : 1,
     )) {
@@ -22,12 +22,24 @@ async function contentRevision(root) {
   return hash.digest('hex');
 }
 
-export async function probeProfile(job) {
+export async function probeProfile(job: {
+  profile: { dependencyRoot: string; theme: string };
+  deck: { entry: string; id: string };
+  nativePlayback: 'static' | 'legacy';
+  sourceRoot: string;
+  output: string;
+}) {
   const runtime = await resolveRuntime(job.profile.dependencyRoot);
-  const options = await runtime.api.resolveOptions(
+  const options = (await runtime.api.resolveOptions(
     { entry: job.deck.entry, theme: job.profile.theme, withoutNotes: true, routerMode: 'history' },
     'build',
-  );
+  )) as {
+    roots: string[];
+    userRoot: string;
+    clientRoot: string;
+    data: { config: Record<string, unknown>; features: unknown };
+    addonRoots?: string[];
+  };
   if (job.nativePlayback === 'static') checkStaticRouteSetup(options.roots, job.deck.id);
   if (options.addonRoots?.length)
     throw new Error(`Deck ${job.deck.id}: addons are unsupported in the multi-profile PoC`);
@@ -69,7 +81,7 @@ export async function probeProfile(job) {
     runtimeVersion: runtime.cliVersion,
     theme: `${themePackage.name}@${themePackage.version}`,
     contract,
-    signature: createHash('sha256').update(stableJson(contract)).digest('hex'),
+    signature: createHash('sha256').update(stableJson(contract)!).digest('hex'),
   };
 }
 

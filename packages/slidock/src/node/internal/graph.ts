@@ -4,22 +4,17 @@ import { resolve, dirname, relative, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
-import { injectHomeConfig, injectSiteBase } from './home-config.mjs';
-import { injectSlideNavigationConfig } from './slide-navigation-config.mjs';
-import { normalizeBasePath, withBasePath } from './base-path.mjs';
+import { injectHomeConfig, injectSiteBase } from './home-config.js';
+import { injectSlideNavigationConfig } from './slide-navigation-config.js';
+import { normalizeBasePath, withBasePath } from './base-path.js';
 import {
   createFrontendEntryPlugin,
   frontendEntryId,
   frontendEntryResolvedId,
   resolveFrontendVue,
-} from './frontend-entry.mjs';
-import {
-  categoriesForDecks,
-  discoverDecks,
-  encodeDeckPath,
-  publicFrontmatter,
-} from './catalog.mjs';
-import { compileContract, stableJson } from './profile-contract.mjs';
+} from './frontend-entry.js';
+import { categoriesForDecks, discoverDecks, encodeDeckPath, publicFrontmatter } from './catalog.js';
+import { compileContract, stableJson } from './profile-contract.js';
 import {
   loadSlidevParser,
   normalizeModulePath,
@@ -35,7 +30,7 @@ import {
   staticNotFound,
   validateStaticDeckId,
   writeStaticEntries,
-} from './static-entries.mjs';
+} from './static-entries.js';
 import {
   checkStaticRouteSetup,
   patchNavControls,
@@ -49,22 +44,32 @@ import {
   staticRouterSource,
   stripPrivateSlideData,
 } from '@slidock/slidev-adapter/static-runtime';
-export async function buildGraph(job, buildProfiles) {
-  const temporaryRoots = new Set();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- internal engine job bag
+type EngineJob = Record<string, any>;
+
+export async function buildGraph(
+  job: EngineJob,
+  buildProfiles?: (job: EngineJob) => Promise<unknown>,
+): Promise<unknown> {
+  const temporaryRoots = new Set<string>();
   try {
     return await buildGraphInternal(job, buildProfiles, temporaryRoots);
   } finally {
     for (const root of temporaryRoots) {
       await rm(root, { recursive: true, force: true });
-      await rmdir(dirname(root)).catch((error) => {
+      await rmdir(dirname(root)).catch((error: NodeJS.ErrnoException) => {
         // Other jobs can still own siblings; never remove the shared parent recursively.
-        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code!)) throw error;
       });
     }
   }
 }
 
-async function buildGraphInternal(job, buildProfiles, temporaryRoots) {
+async function buildGraphInternal(
+  job: EngineJob,
+  buildProfiles: ((job: EngineJob) => Promise<unknown>) | undefined,
+  temporaryRoots: Set<string>,
+): Promise<unknown> {
   const groupJob = job.group || null;
   const sourceRoot = normalizeModulePath(resolve(job.sourceRoot));
   const workDir = normalizeModulePath(resolve(job.workDir));
@@ -87,26 +92,26 @@ async function buildGraphInternal(job, buildProfiles, temporaryRoots) {
     clientVersion,
     api: { resolveOptions, ViteSlidevPlugin },
   } = await resolveRuntime(dependencyRoot);
-  const { build } = await import(pathToFileURL(cliRequire.resolve('vite')));
+  const { build } = await import(pathToFileURL(cliRequire.resolve('vite')).href);
   const discovered = groupJob?.decks || job.decks || (await discoverDecks(sourceRoot));
   const themePackage = JSON.parse(await readFile(join(theme, 'package.json'), 'utf8'));
   const publicTheme = `${themePackage.name}@${themePackage.version}`;
   const assetBase = groupJob?.assetBase || basePath;
   const homeLink = normalizeModulePath(join(frontendRoot, 'SlideHomeLink.vue'));
-  const ids = discovered.map((deck) => deck.id);
+  const ids = discovered.map((deck: any) => deck.id);
   const started = performance.now();
-  const decks = [];
+  const decks: any[] = [];
 
-  function handler(hook) {
+  function handler(hook: any): any {
     return typeof hook === 'function' ? hook : hook?.handler;
   }
-  function codeOf(result) {
-    return typeof result === 'string' ? result : result?.code;
+  function codeOf(result: unknown): string | undefined {
+    return typeof result === 'string' ? result : (result as any)?.code;
   }
   const scopedNames = new Set(['slidev:loader', 'unplugin-vue-markdown', 'slidev:layout-wrapper']);
   for (const sourceDeck of discovered) {
     const { id, entry, categoryPath } = sourceDeck;
-    const options = await resolveOptions(
+    const options: any = await resolveOptions(
       { entry, theme, withoutNotes: true, routerMode: 'history' },
       'build',
     );
@@ -143,11 +148,12 @@ async function buildGraphInternal(job, buildProfiles, temporaryRoots) {
     options.userRoot = paths.userRoot;
     viteRoot = paths.viteRoot;
     await mkdir(options.userRoot, { recursive: true });
-    const plugins = (await ViteSlidevPlugin(options)).flat(Infinity).filter(Boolean);
+    const plugins = ((await ViteSlidevPlugin(options)) as any[]).flat(Infinity).filter(Boolean);
     const sourceIds = new Set(
-      options.data.slides.flatMap((slide, i) =>
+      options.data.slides.flatMap((slide: any, i: number) =>
         ['md', 'frontmatter'].map(
-          (type) => `${normalizeModulePath(slide.source.filepath)}__slidev_${i + 1}.${type}`,
+          (type: string) =>
+            `${normalizeModulePath(slide.source.filepath)}__slidev_${i + 1}.${type}`,
         ),
       ),
     );
@@ -169,25 +175,27 @@ async function buildGraphInternal(job, buildProfiles, temporaryRoots) {
   if (
     isStatic &&
     !groupJob &&
-    decks.some((deck) => stableJson(deck.context.features) !== stableJson(base.context.features))
+    decks.some(
+      (deck: any) => stableJson(deck.context.features) !== stableJson(base.context.features),
+    )
   ) {
     // A shared Slidev runtime has one set of compile-time feature switches.
-    return buildProfiles({
+    return buildProfiles!({
       ...job,
       profiles: { default: { dependencyRoot, theme } },
-      decks: discovered.map((deck) => ({ ...deck, profile: 'default' })),
+      decks: discovered.map((deck: any) => ({ ...deck, profile: 'default' })),
     });
   }
   const common = base.plugins
-    .filter((plugin) => !scopedNames.has(plugin.name))
-    .map((plugin) => {
+    .filter((plugin: any) => !scopedNames.has(plugin.name))
+    .map((plugin: any) => {
       if (plugin.name !== 'slidev:context-injection') return plugin;
       const transform = handler(plugin.transform);
       return {
         ...plugin,
         transform: {
           ...plugin.transform,
-          handler(code, id, ...args) {
+          handler(this: any, code: string, id: string, ...args: any[]) {
             if (id.startsWith(frontendRoot + '/') || frontendModules.has(id.split('?')[0]))
               return null;
             return transform.call(this, code, id, ...args);
@@ -195,22 +203,24 @@ async function buildGraphInternal(job, buildProfiles, temporaryRoots) {
         },
       };
     });
-  const sourceOwner = (id) => decks.find((deck) => deck.sourceIds.has(id.split('?')[0]));
+  const sourceOwner = (id: string) =>
+    decks.find((deck: any) => deck.sourceIds.has(id.split('?')[0]));
   const namespacedDecks = [...decks].sort(
-    (left, right) => right.prefix.length - left.prefix.length,
+    (left: any, right: any) => right.prefix.length - left.prefix.length,
   );
-  const namespacedOwner = (id) => namespacedDecks.find((deck) => id.startsWith(`${deck.prefix}/`));
+  const namespacedOwner = (id: string) =>
+    namespacedDecks.find((deck: any) => id.startsWith(`${deck.prefix}/`));
   const loaders = new Map(
-    decks.map((deck) => [deck.id, deck.plugins.find((p) => p.name === 'slidev:loader')]),
+    decks.map((deck: any) => [deck.id, deck.plugins.find((p: any) => p.name === 'slidev:loader')]),
   );
-  const deckImports = (name) =>
+  const deckImports = (name: string) =>
     `{${decks
-      .map((deck) => {
+      .map((deck: any) => {
         const key = JSON.stringify(deck.id);
         return `${isStatic ? `[${key}]` : key}: () => import(${JSON.stringify(`${deck.prefix}/${name}`)})`;
       })
       .join(',')}}`;
-  const activeImports = (name) =>
+  const activeImports = (name: string) =>
     `const loaders = ${deckImports(name)};\nconst value = await loaders[deckId]();\n`;
   const selectionCode = `
 export const deckIds = ${JSON.stringify(ids)};
@@ -239,7 +249,7 @@ export const deckBase = deckId ? siteBase + deckId.split('/').map(encodeURICompo
     enforce: 'pre',
     resolveId: {
       order: 'pre',
-      async handler(id, importer) {
+      async handler(this: any, id: string, importer: string | undefined) {
         if (id.startsWith('/@lab/') || id.startsWith('/@slidev/') || sourceOwner(id)) return id;
         if (importer && frontendModules.has(importer.split('?')[0])) {
           // Custom UI dependencies can live anywhere; directory-wide exclusions
@@ -250,7 +260,7 @@ export const deckBase = deckId ? siteBase + deckId.split('/').map(encodeURICompo
         }
       },
     },
-    async load(id) {
+    async load(this: any, id: string) {
       if (id === '/@lab/selection') return selectionCode;
       if (id === '/@lab/static-router') return staticRouterSource;
       if (id === '/@lab/entry')
@@ -311,7 +321,7 @@ else {`
     },
     transform: {
       order: 'pre',
-      handler(code, id) {
+      handler(code: string, id: string) {
         const clientRoot = base.options.clientRoot;
         const staticPatched = isStatic
           ? patchStaticSources(code, id, clientRoot, clientVersion)
@@ -328,17 +338,17 @@ else {`
 
   // Each deck retains the stock Markdown and layout transforms. Shared physical
   // client/theme files pass through one canonical set of the remaining plugins.
-  const scoped = decks.flatMap((deck) =>
+  const scoped = decks.flatMap((deck: any) =>
     deck.plugins
-      .filter((plugin) => scopedNames.has(plugin.name) && plugin.name !== 'slidev:loader')
-      .map((plugin) => {
+      .filter((plugin: any) => scopedNames.has(plugin.name) && plugin.name !== 'slidev:loader')
+      .map((plugin: any) => {
         const transform = handler(plugin.transform);
         return {
           ...plugin,
           name: `${plugin.name}:${deck.id}`,
           transform: {
             ...(typeof plugin.transform === 'object' ? plugin.transform : {}),
-            async handler(code, id, ...args) {
+            async handler(this: any, code: string, id: string, ...args: any[]) {
               const owner = sourceOwner(id) || namespacedOwner(id);
               if (owner && owner !== deck) return null;
               if (!owner && deck !== base) return null;
@@ -349,10 +359,10 @@ else {`
       }),
   );
 
-  const chunkGraph = [];
+  const chunkGraph: any[] = [];
   const graphPlugin = {
     name: 'lab:graph-evidence',
-    generateBundle(_options, bundle) {
+    generateBundle(_options: any, bundle: Record<string, any>) {
       for (const value of Object.values(bundle))
         if (value.type === 'chunk')
           chunkGraph.push({
@@ -415,12 +425,16 @@ else {`
       },
     },
   });
-  const ownedAssets = new Set();
+  const ownedAssets = new Set<string>();
   const deckAssets = new Map(
-    decks.map((deck) => {
-      const files = new Set();
+    decks.map((deck: any) => {
+      const files = new Set<string>();
       for (const chunk of chunkGraph)
-        if (chunk.modules.some((id) => namespacedOwner(id) === deck || sourceOwner(id) === deck)) {
+        if (
+          chunk.modules.some(
+            (id: string) => namespacedOwner(id) === deck || sourceOwner(id) === deck,
+          )
+        ) {
           for (const file of [chunk.fileName, ...chunk.css, ...chunk.assets]) {
             files.add(file);
             ownedAssets.add(file);
@@ -437,7 +451,7 @@ else {`
     switching: 'document-navigation',
     notes: 'stripped',
     commonAssets: [],
-    decks: decks.map((deck) => ({
+    decks: decks.map((deck: any) => ({
       id: deck.id,
       runtimeVersion: cliVersion,
       theme: publicTheme,
@@ -450,7 +464,7 @@ else {`
       revision: createHash('sha256')
         .update(
           JSON.stringify(
-            deck.options.data.slides.map((slide) => ({
+            deck.options.data.slides.map((slide: any) => ({
               content: slide.content,
               frontmatter: slide.frontmatter,
             })),
@@ -468,7 +482,7 @@ else {`
     ...publicRouting(job.nativePlayback, basePath),
   };
   if (!groupJob) {
-    for (const deck of manifest.decks) {
+    for (const deck of manifest.decks as any[]) {
       deck.assets.push(`thumbnails/${deck.id}.png`);
       deck.assets.sort();
       ownedAssets.add(`thumbnails/${deck.id}.png`);
@@ -512,7 +526,7 @@ else {`
       nativePlayerDocument(
         job.nativePlayback,
         basePath,
-        await nativePlayerManifest(manifest.decks, sourceRoot, parseSync),
+        (await nativePlayerManifest(manifest.decks, sourceRoot, parseSync)) as any,
       ),
       null,
       2,
@@ -530,16 +544,16 @@ else {`
   if (isStatic && groupJob) {
     await writeFile(
       join(artifactRoot, 'static-contexts.json'),
-      JSON.stringify(decks.map((deck) => deck.context)),
+      JSON.stringify(decks.map((deck: any) => deck.context)),
     );
   } else if (isStatic) {
     await writeStaticEntries({
       site: outDir,
-      entries: decks.map(({ context, cover }) => ({ context, cover, html: homeHtml })),
+      entries: decks.map(({ context, cover }: any) => ({ context, cover, html: homeHtml })),
       basePath,
       thumbnails: job.thumbnails,
     });
-    for (const [index, deck] of manifest.decks.entries()) {
+    for (const [index, deck] of (manifest.decks as any[]).entries()) {
       const paths = staticEntryPaths(decks[index].context);
       deck.assets.push(...paths);
       for (const path of paths) ownedAssets.add(path);
@@ -553,8 +567,8 @@ else {`
     join(artifactRoot, 'chunk-graph.json'),
     JSON.stringify(chunkGraph, null, 2) + '\n',
   );
-  const files = [];
-  async function walk(dir) {
+  const files: { path: string; rawBytes: number; gzipBytes: number }[] = [];
+  async function walk(dir: string): Promise<void> {
     for (const name of await readdir(dir)) {
       const path = join(dir, name);
       if ((await stat(path)).isDirectory()) await walk(path);
@@ -571,22 +585,22 @@ else {`
     }
   }
   await walk(outDir);
-  manifest.commonAssets = files
-    .map((file) => file.path)
-    .filter((file) => !ownedAssets.has(file))
+  (manifest as any).commonAssets = files
+    .map((file: { path: string }) => file.path)
+    .filter((file: string) => !ownedAssets.has(file))
     .sort();
   await writeFile(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   const manifestBytes = await readFile(join(outDir, 'manifest.json'));
   Object.assign(
-    files.find((file) => file.path === 'manifest.json'),
+    files.find((file) => file.path === 'manifest.json')!,
     { rawBytes: manifestBytes.length, gzipBytes: gzipSync(manifestBytes).length },
   );
   const metrics = {
     elapsedMs: Math.round(performance.now() - started),
     dependencyRoot,
     runtimeVersion: cliVersion,
-    totalRawBytes: files.reduce((n, f) => n + f.rawBytes, 0),
-    totalGzipBytes: files.reduce((n, f) => n + f.gzipBytes, 0),
+    totalRawBytes: files.reduce((n: number, f) => n + f.rawBytes, 0),
+    totalGzipBytes: files.reduce((n: number, f) => n + f.gzipBytes, 0),
     fileCount: files.length,
     files,
   };

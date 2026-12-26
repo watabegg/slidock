@@ -1,9 +1,13 @@
-import { createServer as createHttpServer } from 'node:http';
+import {
+  createServer as createHttpServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { normalizeBasePath, stripBasePath } from './base-path.mjs';
-import { staticRoutes } from './static-entries.mjs';
+import { normalizeBasePath, stripBasePath } from './base-path.js';
+import { staticRoutes } from './static-entries.js';
 
 const DEFAULT_DECK_IDS = ['aaa/aaa1', 'aaa/aaa2', 'bbb/bbb1', 'bbb/bbb2'];
 const MIME_TYPES = new Map([
@@ -34,12 +38,12 @@ const MIME_TYPES = new Map([
   ['.xml', 'application/xml; charset=utf-8'],
 ]);
 
-function isInside(root, path) {
+function isInside(root: string, path: string): boolean {
   const rel = relative(root, path);
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
 }
 
-function validDeckId(id) {
+function validDeckId(id: unknown): id is string {
   return (
     typeof id === 'string' &&
     id.split('/').every(
@@ -53,23 +57,36 @@ function validDeckId(id) {
   );
 }
 
-function readManifest(root) {
+interface SiteManifest {
+  basePath?: string;
+  staticRoutes?: { kind: string; version: number };
+  decks?: unknown[];
+  [key: string]: unknown;
+}
+
+function readManifest(root: string): SiteManifest | null {
   const manifestPath = resolve(root, 'manifest.json');
   if (!existsSync(manifestPath)) return null;
   try {
     return JSON.parse(readFileSync(manifestPath, 'utf8'));
   } catch (error) {
-    throw new Error(`invalid manifest.json: ${error.message}`);
+    throw new Error(`invalid manifest.json: ${(error as Error).message}`);
   }
 }
 
-function readDeckIds(manifest) {
+function readDeckIds(manifest: SiteManifest | null): Set<string> {
   if (!manifest) return new Set(DEFAULT_DECK_IDS);
-  const decks = Array.isArray(manifest.decks) ? manifest.decks : [];
-  return new Set(decks.filter((deck) => validDeckId(deck?.id)).map((deck) => deck.id));
+  const decks: unknown[] = Array.isArray(manifest.decks) ? manifest.decks : [];
+  return new Set(
+    decks
+      .filter((deck): deck is { id: string } =>
+        validDeckId((deck as Record<string, unknown> | null)?.id),
+      )
+      .map((deck) => deck.id),
+  );
 }
 
-function parsePath(rawUrl) {
+function parsePath(rawUrl: string): string[] | null {
   const rawPath = (rawUrl || '/').split('?', 1)[0];
   if (!rawPath.startsWith('/')) return null;
   const rawSegments = rawPath.slice(1).split('/');
@@ -89,7 +106,7 @@ function parsePath(rawUrl) {
   return segments;
 }
 
-function isDeckRouteSuffix(segments) {
+function isDeckRouteSuffix(segments: string[]): boolean {
   if (segments.length === 0) return true;
   if (segments.length === 2) return segments[0] === 'presenter' && /^\d+$/.test(segments[1]);
   if (segments.length !== 1) return false;
@@ -99,7 +116,10 @@ function isDeckRouteSuffix(segments) {
   );
 }
 
-function resolveFile(root, segments) {
+function resolveFile(
+  root: string,
+  segments: string[],
+): { filePath: string; directory: boolean } | null {
   let candidate = resolve(root, ...segments);
   if (!isInside(root, candidate)) return null;
   try {
@@ -113,7 +133,11 @@ function resolveFile(root, segments) {
   }
 }
 
-function routeEntry(root, segments, deckIds) {
+function routeEntry(
+  root: string,
+  segments: string[],
+  deckIds: Set<string>,
+): { filePath: string; directory: boolean } | null {
   if (segments.length === 0) return resolveFile(root, ['index.html']);
   for (const deckId of deckIds) {
     const idSegments = deckId.split('/');
@@ -130,15 +154,19 @@ function routeEntry(root, segments, deckIds) {
   return null;
 }
 
-function cacheControlFor(filePath) {
+function cacheControlFor(filePath: string): string {
   if (extname(filePath).toLowerCase() === '.html') return 'no-cache, max-age=0, must-revalidate';
   if (filePath.endsWith('/manifest.json')) return 'no-cache, max-age=0, must-revalidate';
   const filename = filePath.split(sep).at(-1);
-  if (/[.-][A-Za-z0-9_-]{8,}(?=\.)/.test(filename)) return 'public, max-age=31536000, immutable';
+  if (/[.-][A-Za-z0-9_-]{8,}(?=\.)/.test(filename!)) return 'public, max-age=31536000, immutable';
   return 'public, max-age=0, must-revalidate';
 }
 
-function sendNotFound(response, request, notFound) {
+function sendNotFound(
+  response: ServerResponse,
+  request: IncomingMessage,
+  notFound: string | undefined,
+): void {
   response.writeHead(404, {
     'content-type': notFound ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
     'cache-control': 'no-store',
@@ -146,11 +174,11 @@ function sendNotFound(response, request, notFound) {
   response.end(request.method === 'HEAD' ? undefined : (notFound ?? 'Not Found\n'));
 }
 
-export function readSiteBasePath(siteRoot) {
+export function readSiteBasePath(siteRoot: string): string {
   return normalizeBasePath(readManifest(siteRoot)?.basePath);
 }
 
-export function createServer(siteRoot, options = {}) {
+export function createServer(siteRoot: string, options: { basePath?: string } = {}) {
   if (!isAbsolute(siteRoot)) throw new Error('site root must be an absolute path');
   const root = realpathSync(resolve(siteRoot));
   const manifest = readManifest(root);
@@ -171,7 +199,7 @@ export function createServer(siteRoot, options = {}) {
 
     const rawPath = (request.url || '/').split('?', 1)[0];
     const queryIndex = (request.url || '').indexOf('?');
-    const query = queryIndex < 0 ? '' : request.url.slice(queryIndex);
+    const query = queryIndex < 0 ? '' : request.url!.slice(queryIndex);
     if (basePath !== '/' && rawPath === basePath.slice(0, -1)) {
       response.writeHead(usesStaticRoutes ? 301 : 308, {
         location: `${basePath}${query}`,
@@ -188,7 +216,7 @@ export function createServer(siteRoot, options = {}) {
     }
 
     const file = resolveFile(root, segments) ?? (deckIds && routeEntry(root, segments, deckIds));
-    if (!file || (usesStaticRoutes && !file.directory && localPath.endsWith('/'))) {
+    if (!file || (usesStaticRoutes && !file.directory && localPath!.endsWith('/'))) {
       sendNotFound(response, request, notFound);
       return;
     }

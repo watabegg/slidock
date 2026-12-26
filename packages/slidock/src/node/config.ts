@@ -2,9 +2,9 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, matchesGlob, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverDecks } from './internal/catalog.mjs';
-import { normalizeNativePlayback, validateStaticDeckId } from './internal/static-entries.mjs';
-import { normalizeBasePath } from './internal/base-path.mjs';
+import { discoverDecks } from './internal/catalog.js';
+import { normalizeNativePlayback, validateStaticDeckId } from './internal/static-entries.js';
+import { normalizeBasePath } from './internal/base-path.js';
 
 export class HubBuildError extends Error {
   constructor(
@@ -366,7 +366,10 @@ export async function normalizeHubConfig(options: HubBuildOptions): Promise<Norm
       if (keys.has(key) && value !== undefined) input[key] = value;
     const defaults = defaultToolchain();
     const basePath = normalizeBasePath(input.basePath as string | undefined);
-    const nativePlayback = normalizeNativePlayback(input.nativePlayback, basePath);
+    const nativePlayback = normalizeNativePlayback(
+      input.nativePlayback as string | undefined,
+      basePath,
+    );
     const sourceRoot = await realpath(absolute(input.sourceRoot, base, 'sourceRoot'));
     if (!(await stat(sourceRoot)).isDirectory())
       throw new HubBuildError('CONFIG', 'sourceRoot must be a directory');

@@ -1,7 +1,7 @@
 import {
   generateThumbnails as generate,
   prepareBuildThumbnails as prepare,
-} from './internal/thumbnails.mjs';
+} from './internal/thumbnails.js';
 
 export interface Thumbnail {
   id: string;

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import path, { win32 } from 'node:path';
 import test from 'node:test';
-import { compileContract, stableJson } from '../dist/node/internal/profile-contract.mjs';
+import { compileContract, stableJson } from '../dist/node/internal/profile-contract.js';
 
 test('Windows native paths and Slidev roots give plain decks the same compatibility fingerprint', (t) => {
   const project = 'D:\\a\\slidock';

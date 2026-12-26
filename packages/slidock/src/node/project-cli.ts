@@ -1,5 +1,5 @@
 import { mkdir, lstat, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, readSiteBasePath } from './internal/serve.mjs';
+import { createServer, readSiteBasePath } from './internal/serve.js';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { buildHub, type BuildResult } from './build.js';

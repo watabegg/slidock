@@ -1,16 +1,16 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, posix, resolve } from 'node:path';
-import { normalizeBasePath, stripBasePath } from './base-path.mjs';
+import { normalizeBasePath, stripBasePath } from './base-path.js';
 
 const TEXT_EXTENSIONS = new Set(['.html', '.htm', '.js', '.css', '.json']);
 // Match complete URL/path tokens, including an external URL's scheme, so an
 // external /assets/ path cannot accidentally become a local reference.
 const ASSET_REFERENCE = /[^\s"'`<>(){}[\],;\\=]+?\.(?:js|css)(?=[?#\s"'`<>(){}[\],;\\=]|$)/gi;
 
-async function readSnapshot(root) {
-  const paths = [];
-  async function visit(directory, prefix = '') {
+async function readSnapshot(root: string): Promise<Map<string, Buffer>> {
+  const paths: string[] = [];
+  async function visit(directory: string, prefix: string = ''): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = prefix + entry.name;
       if (entry.isDirectory()) await visit(join(directory, entry.name), `${path}/`);
@@ -21,15 +21,20 @@ async function readSnapshot(root) {
   await visit(root);
   paths.sort();
   return new Map(
-    await Promise.all(paths.map(async (path) => [path, await readFile(join(root, path))])),
+    await Promise.all(
+      paths.map(async (path): Promise<[string, Buffer]> => [
+        path,
+        await readFile(join(root, path)),
+      ]),
+    ),
   );
 }
 
-function isEmittedAsset(path) {
+function isEmittedAsset(path: string): boolean {
   return path.split('/').slice(0, -1).includes('assets') && /\.(?:js|css)$/i.test(path);
 }
 
-function viteRootAsset(sourcePath, reference) {
+function viteRootAsset(sourcePath: string, reference: string): string | null {
   if (!reference.startsWith('assets/')) return null;
   const sourceSegments = sourcePath.split('/');
   const assetsIndex = sourceSegments.indexOf('assets');
@@ -38,7 +43,12 @@ function viteRootAsset(sourcePath, reference) {
   return posix.join(outputRoot, reference);
 }
 
-function rewriteReferences(text, sourcePath, assets, basePath) {
+function rewriteReferences(
+  text: string,
+  sourcePath: string,
+  assets: Map<string, string>,
+  basePath: string,
+): string {
   return text.replace(ASSET_REFERENCE, (reference) => {
     if (reference.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(reference)) return reference;
     let candidates;
@@ -51,12 +61,12 @@ function rewriteReferences(text, sourcePath, assets, basePath) {
         posix.join(posix.dirname(sourcePath), reference),
         viteRootAsset(sourcePath, reference),
         posix.normalize(reference),
-      ].filter(Boolean);
+      ].filter((c): c is string => c !== null);
     }
     // Vite uses module-relative imports and site-relative preload-map entries.
     const source = candidates.find((path) => assets.has(path));
     if (!source) return reference;
-    const destination = assets.get(source);
+    const destination = assets.get(source)!;
     return reference.slice(0, reference.lastIndexOf('/') + 1) + posix.basename(destination);
   });
 }
@@ -67,14 +77,17 @@ function rewriteReferences(text, sourcePath, assets, basePath) {
  * without attempting to hash a potentially cyclic module dependency graph.
  * Run once after all content rewriting, before measuring or serving the site.
  */
-export async function fingerprintOfflineSite(siteRoot, { basePath: requestedBasePath } = {}) {
+export async function fingerprintOfflineSite(
+  siteRoot: string,
+  { basePath: requestedBasePath }: { basePath?: string } = {},
+) {
   if (typeof siteRoot !== 'string' || !isAbsolute(siteRoot)) {
     throw new Error('site root must be an absolute path');
   }
   const root = resolve(siteRoot);
   const files = await readSnapshot(root);
   const metadata = files.has('manifest.json')
-    ? JSON.parse(files.get('manifest.json').toString('utf8'))
+    ? JSON.parse(files.get('manifest.json')!.toString('utf8'))
     : {};
   const basePath = normalizeBasePath(requestedBasePath ?? metadata.basePath);
   const emittedAssets = [...files.keys()].filter(isEmittedAsset);
@@ -105,7 +118,7 @@ export async function fingerprintOfflineSite(siteRoot, { basePath: requestedBase
       throw new Error(`offline fingerprint destination already exists: ${destination}`);
   }
 
-  const rewritten = new Map();
+  const rewritten = new Map<string, string>();
   for (const [path, bytes] of files) {
     if (!TEXT_EXTENSIONS.has(posix.extname(path).toLowerCase())) continue;
     const text = bytes.toString('utf8');

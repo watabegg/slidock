@@ -55,7 +55,7 @@ function runEngine(jobPath: string, workDir: string): Promise<void> {
       if (process.env[key] !== undefined) env[key] = process.env[key];
     const child = spawn(
       process.execPath,
-      [fileURLToPath(new URL('./internal/job.mjs', import.meta.url)), jobPath],
+      [fileURLToPath(new URL('./internal/job.js', import.meta.url)), jobPath],
       {
         cwd: workDir,
         env,

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 export const frontendEntryId = '/@slidock/home-entry.js';
 export const frontendEntryResolvedId = '\0slidock:home-entry';
 
-export function resolveFrontendVue(frontendEntry) {
+export function resolveFrontendVue(frontendEntry: string) {
   try {
     return createRequire(frontendEntry).resolve('vue/dist/vue.runtime.esm-bundler.js');
   } catch {
@@ -14,13 +14,15 @@ export function resolveFrontendVue(frontendEntry) {
 }
 
 /** Keep mounting boilerplate inside the framework; Vue owns component HMR. */
-export function createFrontendEntryPlugin(getOptions) {
+export function createFrontendEntryPlugin(
+  getOptions: () => { frontendEntry: string; frontendRoot: string },
+) {
   return {
     name: 'slidock:home-entry',
-    resolveId(id) {
+    resolveId(id: string) {
       if (id === frontendEntryId) return frontendEntryResolvedId;
     },
-    load(id) {
+    load(id: string) {
       if (id !== frontendEntryResolvedId) return;
       const { frontendEntry, frontendRoot } = getOptions();
       if (!frontendEntry.endsWith('.vue'))

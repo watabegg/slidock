@@ -4,7 +4,7 @@ import { basename, dirname, extname, matchesGlob, relative, resolve, sep } from 
 const excludedDirectories = new Set(['node_modules', 'assets', 'public']);
 const excludedDocuments = new Set(['README.md', 'AGENTS.md']);
 const publicFields = ['title', 'subtitle', 'author', 'date', 'description', 'tags'];
-const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
+const compare = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 // oxlint-disable-next-line no-control-regex -- Reject control characters at the URL/path boundary.
 const reserved = /[\u0000-\u001f\u007f\\:?#[\]@!$&'()*+,;=%]/u;
 
@@ -14,11 +14,14 @@ export { encodeDeckPath } from '@slidock/protocol/contracts';
  * @param {string} fixturesRoot
  * @param {{ include?: string[]; exclude?: string[]; allowEmpty?: boolean }} [options]
  */
-export async function discoverDecks(fixturesRoot, options = {}) {
+export async function discoverDecks(
+  fixturesRoot: string,
+  options: { include?: string[]; exclude?: string[]; allowEmpty?: boolean } = {},
+) {
   const { include = [], exclude = [], allowEmpty = false } = options;
   const root = resolve(fixturesRoot);
-  const discovered = [];
-  async function visit(directory) {
+  const discovered: Array<{ id: string; entry: string; categoryPath: string[] }> = [];
+  async function visit(directory: string) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = resolve(directory, entry.name);
       if (entry.isDirectory()) {
@@ -66,7 +69,7 @@ export async function discoverDecks(fixturesRoot, options = {}) {
 }
 
 /** Clone only plain JSON data; omit unsupported values and undefined fields. */
-function plainJson(value, ancestors = new Set()) {
+function plainJson(value: unknown, ancestors: Set<object> = new Set()): unknown {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (typeof value !== 'object' || ancestors.has(value)) return undefined;
@@ -75,9 +78,11 @@ function plainJson(value, ancestors = new Set()) {
     return undefined;
   const branch = new Set(ancestors).add(value);
   if (Array.isArray(value))
-    return value.map((item) => plainJson(item, branch)).filter((item) => item !== undefined);
+    return value
+      .map((item: unknown) => plainJson(item, branch))
+      .filter((item) => item !== undefined);
   return Object.fromEntries(
-    Object.entries(value).flatMap(([key, item]) => {
+    Object.entries(value as Record<string, unknown>).flatMap(([key, item]) => {
       const cloned = plainJson(item, branch);
       return cloned === undefined ? [] : [[key, cloned]];
     }),
@@ -85,7 +90,7 @@ function plainJson(value, ancestors = new Set()) {
 }
 
 /** Headmatter is private by default; only these presentation fields are public. */
-export function publicFrontmatter(headmatter) {
+export function publicFrontmatter(headmatter: Record<string, unknown> | undefined) {
   return Object.fromEntries(
     publicFields.flatMap((key) => {
       const value = plainJson(headmatter?.[key]);
@@ -94,7 +99,7 @@ export function publicFrontmatter(headmatter) {
   );
 }
 
-export function categoriesForDecks(decks) {
+export function categoriesForDecks(decks: Array<{ categoryPath: string[] }>) {
   const categories = new Map();
   for (const deck of decks) {
     for (let count = 1; count <= deck.categoryPath.length; count++) {

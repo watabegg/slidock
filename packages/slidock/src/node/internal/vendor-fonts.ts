@@ -10,6 +10,20 @@ import {
 } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+interface FetchResult {
+  url: string;
+  finalUrl: string;
+  contentType: string;
+  bytes: Buffer;
+}
+
+interface FontFileEntry {
+  path: string;
+  sha256: string;
+  bytes: number;
+  extension: string;
+}
+
 const CSS_HOST = 'fonts.googleapis.com';
 const FONT_HOST = 'fonts.gstatic.com';
 const MAX_CONCURRENT_DOWNLOADS = 4;
@@ -17,13 +31,13 @@ const REQUEST_TIMEOUT_MS = 30_000;
 const USER_AGENT =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-function sha256(bytes) {
+function sha256(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-function walkSiteFiles(root) {
-  const files = [];
-  function visit(directory) {
+function walkSiteFiles(root: string): string[] {
+  const files: string[] = [];
+  function visit(directory: string): void {
     for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
     )) {
@@ -41,11 +55,11 @@ function walkSiteFiles(root) {
   return files;
 }
 
-function decodeHtmlUrl(value) {
+function decodeHtmlUrl(value: string): string {
   return value.replaceAll('&amp;', '&').replaceAll('&#38;', '&').replaceAll('&#x26;', '&');
 }
 
-function normalizeUrl(value, baseUrl) {
+function normalizeUrl(value: string, baseUrl?: string): URL | null {
   try {
     const url = new URL(decodeHtmlUrl(value.trim()), baseUrl);
     url.hash = '';
@@ -55,7 +69,7 @@ function normalizeUrl(value, baseUrl) {
   }
 }
 
-function isGoogleCssUrl(value, baseUrl) {
+function isGoogleCssUrl(value: string, baseUrl?: string): string | null {
   const url = normalizeUrl(value, baseUrl);
   return url &&
     url.protocol === 'https:' &&
@@ -65,29 +79,35 @@ function isGoogleCssUrl(value, baseUrl) {
     : null;
 }
 
-function isGoogleFontUrl(value, baseUrl) {
+function isGoogleFontUrl(value: string, baseUrl?: string): string | null {
   const url = normalizeUrl(value, baseUrl);
   return url && url.protocol === 'https:' && url.hostname === FONT_HOST ? url.href : null;
 }
 
-function forEachCssImport(css, callback) {
+function forEachCssImport(
+  css: string,
+  callback: (url: string, media: string, whole: string) => string | undefined,
+): string {
   const pattern = /@import\s+(?:url\(\s*)?(?:(['"])(.*?)\1|([^\s);]+))\s*\)?([^;]*);/gi;
-  return css.replace(pattern, (whole, quote, quotedUrl, unquotedUrl, media = '') => {
-    const url = quotedUrl ?? unquotedUrl;
-    const replacement = callback(url, media, whole);
-    return replacement ?? whole;
-  });
+  return css.replace(
+    pattern,
+    (whole: string, _quote: string, quotedUrl: string, unquotedUrl: string, media = '') => {
+      const url = quotedUrl ?? unquotedUrl;
+      const replacement = callback(url, media, whole);
+      return replacement ?? whole;
+    },
+  );
 }
 
-function findFontFaceBlocks(css) {
-  const blocks = [];
+function findFontFaceBlocks(css: string): { start: number; end: number }[] {
+  const blocks: { start: number; end: number }[] = [];
   const startPattern = /@font-face\b/gi;
   let match;
   while ((match = startPattern.exec(css))) {
     const open = css.indexOf('{', match.index + match[0].length);
     if (open < 0) throw new Error('malformed @font-face rule: missing opening brace');
     let depth = 0;
-    let quote = null;
+    let quote: string | null = null;
     let escaped = false;
     let comment = false;
     let close = -1;
@@ -128,8 +148,8 @@ function findFontFaceBlocks(css) {
 
 const CSS_URL_PATTERN = /url\(\s*(?:(['"])(.*?)\1|([^)]*?))\s*\)/gi;
 
-function fontUrlsFromCss(css, stylesheetUrl) {
-  const urls = new Set();
+function fontUrlsFromCss(css: string, stylesheetUrl: string): string[] {
+  const urls = new Set<string>();
   for (const block of findFontFaceBlocks(css)) {
     const text = css.slice(block.start, block.end);
     let match;
@@ -143,7 +163,11 @@ function fontUrlsFromCss(css, stylesheetUrl) {
   return [...urls];
 }
 
-function rewriteFontUrls(css, stylesheetUrl, fontFiles) {
+function rewriteFontUrls(
+  css: string,
+  stylesheetUrl: string,
+  fontFiles: Map<string, FontFileEntry>,
+): string {
   const blocks = findFontFaceBlocks(css);
   let output = '';
   let previous = 0;
@@ -151,12 +175,15 @@ function rewriteFontUrls(css, stylesheetUrl, fontFiles) {
     output += css.slice(previous, block.start);
     const text = css
       .slice(block.start, block.end)
-      .replace(CSS_URL_PATTERN, (whole, quote, quotedUrl, unquotedUrl) => {
-        const raw = (quotedUrl ?? unquotedUrl ?? '').trim();
-        const url = isGoogleFontUrl(raw, stylesheetUrl);
-        const file = url && fontFiles.get(url);
-        return file ? `url("${file.path}")` : whole;
-      });
+      .replace(
+        CSS_URL_PATTERN,
+        (whole: string, _quote: string, quotedUrl: string, unquotedUrl: string) => {
+          const raw = (quotedUrl ?? unquotedUrl ?? '').trim();
+          const url = isGoogleFontUrl(raw, stylesheetUrl);
+          const file = url && fontFiles.get(url);
+          return file ? `url("${file.path}")` : whole;
+        },
+      );
     output += text;
     previous = block.end;
   }
@@ -164,13 +191,16 @@ function rewriteFontUrls(css, stylesheetUrl, fontFiles) {
   return output;
 }
 
-function htmlAttribute(tag, name) {
+function htmlAttribute(
+  tag: string,
+  name: string,
+): { pattern: RegExp; prefix: string; quote: string; value: string } | null {
   const pattern = new RegExp(`\\b(${name}\\s*=\\s*)(["'])(.*?)\\2`, 'i');
   const match = tag.match(pattern);
   return match ? { pattern, prefix: match[1], quote: match[2], value: match[3] } : null;
 }
 
-function rewriteGoogleCssLinks(html, resolveStylesheet) {
+function rewriteGoogleCssLinks(html: string, resolveStylesheet: (url: string) => string): string {
   return html.replace(/<link\b[^>]*>/gi, (tag) => {
     const rel = htmlAttribute(tag, 'rel')?.value.toLowerCase().split(/\s+/) ?? [];
     if (!rel.includes('stylesheet')) return tag;
@@ -185,7 +215,11 @@ function rewriteGoogleCssLinks(html, resolveStylesheet) {
   });
 }
 
-function rewriteCssImports(css, baseUrl, resolveStylesheet) {
+function rewriteCssImports(
+  css: string,
+  baseUrl: string | undefined,
+  resolveStylesheet: (url: string) => string,
+): string {
   return forEachCssImport(css, (raw, media) => {
     const url = isGoogleCssUrl(raw, baseUrl);
     if (!url) return undefined;
@@ -194,18 +228,18 @@ function rewriteCssImports(css, baseUrl, resolveStylesheet) {
   });
 }
 
-function rewriteHtml(html, resolveStylesheet) {
+function rewriteHtml(html: string, resolveStylesheet: (url: string) => string): string {
   let output = rewriteGoogleCssLinks(html, resolveStylesheet);
   output = output.replace(
     /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi,
-    (_whole, start, css, end) =>
+    (_whole: string, start: string, css: string, end: string) =>
       `${start}${rewriteCssImports(css, undefined, resolveStylesheet)}${end}`,
   );
   return output;
 }
 
-function googleCssReferences(text, extension) {
-  const references = [];
+function googleCssReferences(text: string, extension: string): string[] {
+  const references: string[] = [];
   if (extension === '.css') {
     forEachCssImport(text, (raw) => {
       const url = isGoogleCssUrl(raw);
@@ -231,9 +265,13 @@ function googleCssReferences(text, extension) {
   return references;
 }
 
-async function mapWithConcurrency(items, limit, callback) {
-  const results = Array.from({ length: items.length });
-  const errors = [];
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  callback: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = Array.from({ length: items.length }) as R[];
+  const errors: unknown[] = [];
   let next = 0;
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (true) {
@@ -251,13 +289,13 @@ async function mapWithConcurrency(items, limit, callback) {
   return results;
 }
 
-async function fetchRemote(url, type) {
+async function fetchRemote(url: string, type: 'css' | 'font'): Promise<FetchResult> {
   const expectedHost = type === 'css' ? CSS_HOST : FONT_HOST;
   const initial = new URL(url);
   if (initial.protocol !== 'https:' || initial.hostname !== expectedHost)
     throw new Error(`refusing unexpected ${type} origin: ${url}`);
 
-  let response;
+  let response: Response;
   try {
     response = await fetch(url, {
       headers: {
@@ -268,7 +306,7 @@ async function fetchRemote(url, type) {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
-    throw new Error(`${type} download failed for ${url}: ${error.message}`);
+    throw new Error(`${type} download failed for ${url}: ${(error as Error).message}`);
   }
   if (!response.ok) throw new Error(`${type} download returned HTTP ${response.status} for ${url}`);
   const finalUrl = new URL(response.url || url);
@@ -297,7 +335,7 @@ async function fetchRemote(url, type) {
   return { url, finalUrl: finalUrl.href, contentType, bytes };
 }
 
-function fontExtension(download) {
+function fontExtension(download: FetchResult): string {
   const fromPath = extname(new URL(download.finalUrl).pathname).toLowerCase();
   if (['.woff2', '.woff', '.ttf', '.otf'].includes(fromPath)) return fromPath;
   if (download.contentType.includes('woff2')) return '.woff2';
@@ -312,7 +350,7 @@ function fontExtension(download) {
   throw new Error(`could not determine font file extension for ${download.finalUrl}`);
 }
 
-function writeIfChanged(path, bytes) {
+function writeIfChanged(path: string, bytes: Buffer): boolean {
   if (existsSync(path)) {
     const existing = readFileSync(path);
     if (existing.equals(bytes)) return false;
@@ -323,11 +361,11 @@ function writeIfChanged(path, bytes) {
   return true;
 }
 
-function assetsInFontsDirectory(siteRoot) {
+function assetsInFontsDirectory(siteRoot: string): string[] {
   const root = join(siteRoot, '_fonts');
   if (!existsSync(root)) return [];
-  const files = [];
-  function visit(directory) {
+  const files: string[] = [];
+  function visit(directory: string): void {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) visit(path);
@@ -340,7 +378,7 @@ function assetsInFontsDirectory(siteRoot) {
   return files.sort();
 }
 
-function updateManifest(siteRoot, fontAssets) {
+function updateManifest(siteRoot: string, fontAssets: string[]): boolean {
   if (fontAssets.length === 0) return false;
   const manifestPath = join(siteRoot, 'manifest.json');
   if (!existsSync(manifestPath)) return false;
@@ -355,13 +393,13 @@ function updateManifest(siteRoot, fontAssets) {
   return true;
 }
 
-async function processSite(siteRoot, evidencePath) {
+async function processSite(siteRoot: string, evidencePath: string) {
   const root = realpathSync(siteRoot);
   if (!statSync(root).isDirectory()) throw new Error(`site root is not a directory: ${root}`);
   const sourceFiles = walkSiteFiles(root);
   const sourceText = new Map(sourceFiles.map((path) => [path, readFileSync(path, 'utf8')]));
-  const referenceRecords = [];
-  const stylesheetUrls = new Set();
+  const referenceRecords: { sourcePath: string; url: string }[] = [];
+  const stylesheetUrls = new Set<string>();
 
   for (const [path, text] of sourceText) {
     const extension = extname(path).toLowerCase();
@@ -377,8 +415,10 @@ async function processSite(siteRoot, evidencePath) {
     MAX_CONCURRENT_DOWNLOADS,
     (url) => fetchRemote(url, 'css'),
   );
-  const downloadedCss = new Map(downloadedCssList.map((item) => [item.url, item]));
-  const fontUrlSet = new Set();
+  const downloadedCss = new Map<string, FetchResult>(
+    downloadedCssList.map((item) => [item.url, item]),
+  );
+  const fontUrlSet = new Set<string>();
   for (const stylesheet of downloadedCss.values()) {
     for (const url of fontUrlsFromCss(stylesheet.bytes.toString('utf8'), stylesheet.finalUrl))
       fontUrlSet.add(url);
@@ -386,12 +426,14 @@ async function processSite(siteRoot, evidencePath) {
   const downloadedFontList = await mapWithConcurrency(
     [...fontUrlSet],
     MAX_CONCURRENT_DOWNLOADS,
-    (url) => fetchRemote(url, 'font'),
+    (url: string) => fetchRemote(url, 'font'),
   );
-  const downloadedFonts = new Map(downloadedFontList.map((item) => [item.url, item]));
+  const downloadedFonts = new Map<string, FetchResult>(
+    downloadedFontList.map((item) => [item.url, item]),
+  );
 
-  const generatedFontFiles = new Map();
-  const fontUrlToFile = new Map();
+  const generatedFontFiles = new Map<string, Buffer>();
+  const fontUrlToFile = new Map<string, FontFileEntry>();
   const fontRecords = downloadedFontList.map((download) => {
     const extension = fontExtension(download);
     const digest = sha256(download.bytes);
@@ -414,9 +456,9 @@ async function processSite(siteRoot, evidencePath) {
     };
   });
 
-  const generatedCssFiles = new Map();
-  const cssUrlToFile = new Map();
-  const cssRecords = [];
+  const generatedCssFiles = new Map<string, Buffer>();
+  const cssUrlToFile = new Map<string, string>();
+  const cssRecords: Record<string, unknown>[] = [];
   for (const stylesheet of downloadedCss.values()) {
     const originalCss = stylesheet.bytes.toString('utf8');
     const rewrittenCss = rewriteFontUrls(originalCss, stylesheet.finalUrl, fontUrlToFile);
@@ -436,13 +478,13 @@ async function processSite(siteRoot, evidencePath) {
     });
   }
 
-  const resolveStylesheet = (url) => {
+  const resolveStylesheet = (url: string): string => {
     const path = cssUrlToFile.get(url);
     if (!path) throw new Error(`missing downloaded Google Fonts stylesheet mapping for ${url}`);
     return path;
   };
 
-  const rewrittenFiles = new Map();
+  const rewrittenFiles = new Map<string, Buffer>();
   for (const [path, text] of sourceText) {
     const extension = extname(path).toLowerCase();
     const rewritten =
@@ -520,7 +562,10 @@ async function processSite(siteRoot, evidencePath) {
   return report;
 }
 
-export async function vendorFonts({ siteRoot, evidencePath } = {}) {
+export async function vendorFonts({
+  siteRoot,
+  evidencePath,
+}: { siteRoot?: string; evidencePath?: string } = {}) {
   if (typeof siteRoot !== 'string' || !isAbsolute(siteRoot)) {
     throw new Error('siteRoot must be an absolute path');
   }

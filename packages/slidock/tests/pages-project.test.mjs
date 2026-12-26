@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { loadProject } from '../dist/node/project.js';
-import { createServer } from '../dist/node/internal/serve.mjs';
+import { createServer } from '../dist/node/internal/serve.js';
 
 test('project home follows pages/index.vue next to its config and explicit entries take priority', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'slidock-pages-project-'));

@@ -37,7 +37,7 @@ const hooks = registerHooks({
 });
 let buildGraph;
 try {
-  ({ buildGraph } = await import('../dist/node/internal/graph.mjs'));
+  ({ buildGraph } = await import('../dist/node/internal/graph.js'));
 } finally {
   hooks.deregister();
 }

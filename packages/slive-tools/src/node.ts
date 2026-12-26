@@ -6,6 +6,6 @@ export {
   readManifestIfPresent,
   resolveManifestSources,
   validateManifest,
-} from './prepare-core.mjs';
-export { fetchPlayerDocument, normalizeOrigin, validatePlayerDocument } from './connect-core.mjs';
-export { readAuthHeadersFile } from './auth-headers.mjs';
+} from './prepare-core.js';
+export { fetchPlayerDocument, normalizeOrigin, validatePlayerDocument } from './connect-core.js';
+export { readAuthHeadersFile } from './auth-headers.js';

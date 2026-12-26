@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { chromium } from 'playwright-chromium';
 import { buildHub, devHub } from '../dist/node/index.js';
-import { createServer } from '../dist/node/internal/serve.mjs';
+import { createServer } from '../dist/node/internal/serve.js';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);

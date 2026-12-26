@@ -7,31 +7,31 @@ import { gzipSync } from 'node:zlib';
 import { performance } from 'node:perf_hooks';
 import { staticEntryPaths } from '@slidock/slidev-adapter/static-runtime';
 import { normalizeModulePath } from '@slidock/slidev-adapter/runtime';
-import { categoriesForDecks } from './catalog.mjs';
-import { buildGraph } from './graph.mjs';
-import { buildEmptyCollection } from './empty.mjs';
-import { injectHomeConfig } from './home-config.mjs';
-import { normalizeBasePath, withBasePath } from './base-path.mjs';
+import { categoriesForDecks } from './catalog.js';
+import { buildGraph } from './graph.js';
+import { buildEmptyCollection } from './empty.js';
+import { injectHomeConfig } from './home-config.js';
+import { normalizeBasePath, withBasePath } from './base-path.js';
 import {
   nativePlayerDocument,
   normalizeNativePlayback,
   publicRouting,
   staticNotFound,
   writeStaticEntries,
-} from './static-entries.mjs';
+} from './static-entries.js';
 
-const jobScript = fileURLToPath(new URL('./job.mjs', import.meta.url));
-const probeScript = fileURLToPath(new URL('./profile-probe.mjs', import.meta.url));
-const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
-const compareDecks = (left, right) =>
+const jobScript = fileURLToPath(new URL('./job.js', import.meta.url));
+const probeScript = fileURLToPath(new URL('./profile-probe.js', import.meta.url));
+const compare = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+const compareDecks = (left: any, right: any): number =>
   (left.order ?? 0) - (right.order ?? 0) || compare(left.id, right.id);
 
-function requireAbsolute(value, name) {
+function requireAbsolute(value: unknown, name: string): void {
   if (typeof value !== 'string' || !isAbsolute(value))
     throw new Error(`${name} must be an absolute path`);
 }
 
-function validateCoreJob(job) {
+function validateCoreJob(job: Record<string, any>): void {
   for (const name of ['sourceRoot', 'workDir', 'dependencyRoot', 'theme', 'frontendRoot'])
     requireAbsolute(job[name], name);
   if (job.bootstrap !== 'sync' && job.bootstrap !== 'tla')
@@ -42,7 +42,7 @@ function validateCoreJob(job) {
     requireAbsolute(job.chromiumExecutable, 'chromiumExecutable');
 }
 
-function run(script, jobPath, workDir) {
+function run(script: string, jobPath: string, workDir: string): Promise<string> {
   return new Promise((accept, reject) => {
     const child = spawn(process.execPath, [script, jobPath], {
       cwd: workDir,
@@ -50,14 +50,14 @@ function run(script, jobPath, workDir) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
-    child.stdout.on('data', (bytes) => {
+    child.stdout!.on('data', (bytes: Buffer) => {
       output += bytes;
     });
-    child.stderr.on('data', (bytes) => {
+    child.stderr!.on('data', (bytes: Buffer) => {
       output += bytes;
     });
     child.on('error', reject);
-    child.on('close', (code, signal) => {
+    child.on('close', (code: number | null, signal: string | null) => {
       if (code !== 0) {
         const status = signal ? `signal ${signal}` : `exit ${code}`;
         reject(new Error(`${script} failed (${status})\n${output.slice(-2500)}`));
@@ -66,9 +66,11 @@ function run(script, jobPath, workDir) {
   });
 }
 
-async function measureSite(site) {
-  const files = [];
-  async function walk(directory) {
+async function measureSite(
+  site: string,
+): Promise<{ path: string; rawBytes: number; gzipBytes: number }[]> {
+  const files: { path: string; rawBytes: number; gzipBytes: number }[] = [];
+  async function walk(directory: string): Promise<void> {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const file = join(directory, entry.name);
       if (entry.isDirectory()) await walk(file);
@@ -88,14 +90,14 @@ async function measureSite(site) {
   return files;
 }
 
-function validateProfileJob(job) {
+function validateProfileJob(job: Record<string, any>): void {
   if (!job.profiles || !job.decks) throw new Error('Profile mode requires profiles and decks');
-  for (const [id, profile] of Object.entries(job.profiles)) {
+  for (const [id, profile] of Object.entries(job.profiles) as [string, any][]) {
     if (
       !/^[A-Za-z0-9_-]+$/.test(id) ||
       !profile?.dependencyRoot ||
       !profile?.theme ||
-      Object.keys(profile).some((key) => !['dependencyRoot', 'theme'].includes(key))
+      Object.keys(profile).some((key: string) => !['dependencyRoot', 'theme'].includes(key))
     )
       throw new Error(`Profile ${id} requires exactly dependencyRoot and theme`);
     requireAbsolute(profile.dependencyRoot, `Profile ${id} dependencyRoot`);
@@ -103,15 +105,15 @@ function validateProfileJob(job) {
   }
   if (!Array.isArray(job.decks) || job.decks.length === 0)
     throw new Error('Profile mode requires at least one deck');
-  const ids = new Set();
-  for (const deck of job.decks) {
+  const ids = new Set<string>();
+  for (const deck of job.decks as any[]) {
     if (!deck || typeof deck.id !== 'string' || !deck.id || ids.has(deck.id))
       throw new Error(`Profile decks must have unique non-empty IDs; invalid ID: ${deck?.id}`);
     ids.add(deck.id);
     requireAbsolute(deck.entry, `Deck ${deck.id} entry`);
     if (
       !Array.isArray(deck.categoryPath) ||
-      deck.categoryPath.some((value) => typeof value !== 'string')
+      deck.categoryPath.some((value: unknown) => typeof value !== 'string')
     )
       throw new Error(`Deck ${deck.id} categoryPath must be a string array`);
     if (!job.profiles[deck.profile])
@@ -119,7 +121,7 @@ function validateProfileJob(job) {
   }
 }
 
-async function buildProfiles(job) {
+async function buildProfiles(job: Record<string, any>): Promise<unknown> {
   validateProfileJob(job);
   const started = performance.now();
   const sourceRoot = resolve(job.sourceRoot);
@@ -128,9 +130,9 @@ async function buildProfiles(job) {
   await mkdir(workDir, { recursive: true });
   const jobs = await mkdtemp(join(workDir, '.profile-jobs-'));
   try {
-    const decks = [...job.decks].sort(compareDecks);
-    const orderById = new Map(decks.map((deck) => [deck.id, deck.order ?? 0]));
-    const groups = new Map();
+    const decks = [...job.decks].sort(compareDecks) as any[];
+    const orderById = new Map(decks.map((deck: any) => [deck.id, deck.order ?? 0]));
+    const groups = new Map<string, any>();
     for (const [index, deck] of decks.entries()) {
       const profile = job.profiles[deck.profile];
       const output = join(jobs, `probe-${index}.json`);
@@ -163,13 +165,16 @@ async function buildProfiles(job) {
     const site = join(workDir, 'site');
     await rm(site, { recursive: true, force: true });
     await mkdir(site, { recursive: true });
-    const allDecks = [];
-    const groupDescriptions = [];
+    const allDecks: any[] = [];
+    const groupDescriptions: any[] = [];
     const isStatic = job.nativePlayback === 'static';
-    const staticEntries = [];
-    const covers = new Map(decks.map(({ id, cover }) => [id, cover]));
-    const nativePlayer = { decks: [], unsupportedDecks: [] };
-    let homeHtml;
+    const staticEntries: any[] = [];
+    const covers = new Map(decks.map(({ id, cover }: any) => [id, cover]));
+    const nativePlayer: { decks: any[]; unsupportedDecks: any[] } = {
+      decks: [],
+      unsupportedDecks: [],
+    };
+    let homeHtml: string | undefined;
     for (const group of groups.values()) {
       const groupWorkDir = join(workDir, 'groups', group.id);
       const childJob = {
@@ -213,14 +218,14 @@ async function buildProfiles(job) {
       const contexts = isStatic
         ? new Map(
             JSON.parse(await readFile(join(groupWorkDir, 'static-contexts.json'), 'utf8')).map(
-              (context) => [context.deckId, context],
+              (context: any) => [context.deckId, context],
             ),
           )
         : null;
       for (const deck of manifest.decks) {
         let pages;
         if (isStatic) {
-          const context = contexts.get(deck.id);
+          const context = contexts!.get(deck.id) as any;
           pages = staticEntryPaths(context);
           staticEntries.push({ context, html, cover: covers.get(deck.id) });
         } else {
@@ -233,7 +238,7 @@ async function buildProfiles(job) {
           ...deck,
           group: group.id,
           assets: [
-            ...deck.assets.map((file) => `${prefix}/${file}`),
+            ...deck.assets.map((file: string) => `${prefix}/${file}`),
             ...pages,
             `thumbnails/${deck.id}.png`,
           ],
@@ -244,7 +249,7 @@ async function buildProfiles(job) {
         runtimeVersion: group.runtimeVersion,
         theme: group.theme,
         profiles: [...new Set(Object.values(group.assignments))],
-        decks: group.decks.map((deck) => deck.id),
+        decks: group.decks.map((deck: any) => deck.id),
         assetBase: withBasePath(basePath, `${prefix}/`),
         compatibility: group.signature,
       });
@@ -253,18 +258,22 @@ async function buildProfiles(job) {
       );
     }
     allDecks.sort(
-      (left, right) =>
+      (left: any, right: any) =>
         (orderById.get(left.id) ?? 0) - (orderById.get(right.id) ?? 0) ||
         compare(left.id, right.id),
     );
-    nativePlayer.decks.sort((left, right) => compare(left.id, right.id));
-    nativePlayer.unsupportedDecks.sort((left, right) => compare(left.id, right.id));
-    const outputNativePlayer = nativePlayerDocument(job.nativePlayback, basePath, nativePlayer);
+    nativePlayer.decks.sort((left: any, right: any) => compare(left.id, right.id));
+    nativePlayer.unsupportedDecks.sort((left: any, right: any) => compare(left.id, right.id));
+    const outputNativePlayer = nativePlayerDocument(
+      job.nativePlayback,
+      basePath,
+      nativePlayer as any,
+    );
     await writeFile(
       join(site, 'native-player.json'),
       JSON.stringify(outputNativePlayer, null, 2) + '\n',
     );
-    const versions = [...new Set(allDecks.map((deck) => deck.runtimeVersion))];
+    const versions = [...new Set(allDecks.map((deck: any) => deck.runtimeVersion))];
     const manifest = {
       schemaVersion: 1,
       runtimeVersion: versions.length === 1 ? versions[0] : 'multiple',
@@ -308,8 +317,8 @@ async function buildProfiles(job) {
         }),
       ),
     };
-    await writeFile(join(site, 'index.html'), injectHomeConfig(homeHtml, job.home));
-    await writeFile(join(site, '404.html'), isStatic ? staticNotFound(basePath) : homeHtml);
+    await writeFile(join(site, 'index.html'), injectHomeConfig(homeHtml!, job.home));
+    await writeFile(join(site, '404.html'), isStatic ? staticNotFound(basePath) : homeHtml!);
     await writeFile(join(site, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     await writeFile(join(site, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n');
     if (isStatic)
@@ -320,14 +329,14 @@ async function buildProfiles(job) {
         thumbnails: job.thumbnails,
       });
     const files = await measureSite(site);
-    const ownedAssets = new Set(allDecks.flatMap((deck) => deck.assets));
-    manifest.commonAssets = files
+    const ownedAssets = new Set(allDecks.flatMap((deck: any) => deck.assets));
+    (manifest as any).commonAssets = files
       .map((file) => file.path)
-      .filter((file) => !ownedAssets.has(file))
+      .filter((file: string) => !ownedAssets.has(file))
       .sort();
     await writeFile(join(site, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     const manifestBytes = await readFile(join(site, 'manifest.json'));
-    const manifestFile = files.find((file) => file.path === 'manifest.json');
+    const manifestFile = files.find((file) => file.path === 'manifest.json')!;
     Object.assign(manifestFile, {
       rawBytes: manifestBytes.length,
       gzipBytes: gzipSync(manifestBytes).length,
@@ -337,8 +346,8 @@ async function buildProfiles(job) {
       mode: job.isolateDecks ? 'isolated-per-deck' : 'compatibility-groups',
       groupCount: groups.size,
       deckCount: decks.length,
-      totalRawBytes: files.reduce((total, file) => total + file.rawBytes, 0),
-      totalGzipBytes: files.reduce((total, file) => total + file.gzipBytes, 0),
+      totalRawBytes: files.reduce((total: number, file) => total + file.rawBytes, 0),
+      totalGzipBytes: files.reduce((total: number, file) => total + file.gzipBytes, 0),
       fileCount: files.length,
       files,
     };
@@ -355,7 +364,7 @@ async function buildProfiles(job) {
   }
 }
 
-export async function buildEngine(job) {
+export async function buildEngine(job: Record<string, any>): Promise<unknown> {
   if (job?.kind !== 'build' && job?.kind !== 'group')
     throw new Error(`Unsupported Hub build job kind: ${job?.kind}`);
   validateCoreJob(job);
@@ -365,7 +374,7 @@ export async function buildEngine(job) {
   };
   if (job.kind === 'build' && Array.isArray(job.decks) && job.decks.length === 0) {
     if (!job.allowEmpty) throw new Error('An empty deck collection requires allowEmpty: true');
-    return buildEmptyCollection(job);
+    return buildEmptyCollection(job as any);
   }
   if (job?.kind === 'group') {
     if (!job.group?.profile || !Array.isArray(job.group.decks) || !job.group.compile)

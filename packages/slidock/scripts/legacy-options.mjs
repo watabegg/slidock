@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { discoverDecks } from '../dist/node/internal/catalog.mjs';
+import { discoverDecks } from '../dist/node/internal/catalog.js';
 import { dependencyDirectory, fixtureDirectory, themeDirectory } from './runtime-environment.mjs';
 
 function record(value) {

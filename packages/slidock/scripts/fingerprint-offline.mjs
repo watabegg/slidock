@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fingerprintOfflineSite as fingerprintOfflineSiteService } from '../dist/node/internal/fingerprint-offline.mjs';
+import { fingerprintOfflineSite as fingerprintOfflineSiteService } from '../dist/node/internal/fingerprint-offline.js';
 
 export async function fingerprintOfflineSite(siteRoot) {
   return fingerprintOfflineSiteService(resolve(siteRoot));

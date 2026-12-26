@@ -1,30 +1,65 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { Duplex } from 'node:stream';
 import { startSlidevDev, readDevDeck } from '@slidock/slidev-adapter/dev-runtime';
 import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
-import { categoriesForDecks, encodeDeckPath, publicFrontmatter } from './catalog.mjs';
-import { normalizeBasePath, stripBasePath, withBasePath } from './base-path.mjs';
-import { deckEntry } from './static-entries.mjs';
+import type { NormalizedHubConfig, HubDeck, HubProfile } from '../config.js';
+import { categoriesForDecks, encodeDeckPath, publicFrontmatter } from './catalog.js';
+import { normalizeBasePath, stripBasePath, withBasePath } from './base-path.js';
+import { deckEntry } from './static-entries.js';
 import {
   createFrontendEntryPlugin,
   frontendEntryId,
   frontendEntryResolvedId,
   resolveFrontendVue,
-} from './frontend-entry.mjs';
-import { injectHomeConfig, injectSiteBase } from './home-config.mjs';
-import { injectSlideNavigationConfig } from './slide-navigation-config.mjs';
-import { waitForRenderedSlide } from './thumbnails.mjs';
+} from './frontend-entry.js';
+import { injectHomeConfig, injectSiteBase } from './home-config.js';
+import { injectSlideNavigationConfig } from './slide-navigation-config.js';
+import { waitForRenderedSlide } from './thumbnails.js';
+
+type DevDeckSnapshot = Awaited<ReturnType<typeof readDevDeck>>;
+type SlidevServer = Awaited<ReturnType<typeof startSlidevDev>>;
+
+interface DevBackend extends HubDeck {
+  categoryPath: string[];
+  order: number;
+  base: string;
+  options: { entry: string; theme: string; dependencyRoot: string };
+  snapshot: DevDeckSnapshot;
+  server: SlidevServer;
+  theme: string;
+  version: number;
+  runtimeKey: string;
+}
+
+type ViteDevServer = {
+  ws: { send(payload: unknown): void };
+  config: { logger: { error(msg: string): void } };
+  moduleGraph: { getModuleById(id: string): unknown; invalidateModule(mod: unknown): void };
+  watcher: {
+    add(paths: string | string[]): void;
+    on(event: string, fn: (file: string) => void): void;
+  };
+  close(): Promise<void>;
+  listen(): Promise<void>;
+  resolvedUrls: { local: string[] };
+  httpServer?: import('node:http').Server | null;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  middlewares: { use(fn: (...args: any[]) => any): void };
+  transformIndexHtml(url: string, html: string): Promise<string>;
+};
 
 const prefix = '/__slidock_dev/';
-const asFsUrl = (path) => `/@fs/${path.split('/').map(encodeURIComponent).join('/')}`;
+const asFsUrl = (path: string) => `/@fs/${path.split('/').map(encodeURIComponent).join('/')}`;
 const placeholder = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#e9edf5"/><stop offset="1" stop-color="#cbd6e8"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><path d="M0 290 170 145l106 98 93-72 271 189H0Z" fill="#8b9bb7" opacity=".35"/></svg>',
 );
-const mimeTypes = {
+const mimeTypes: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.png': 'image/png',
@@ -32,19 +67,19 @@ const mimeTypes = {
   '.webp': 'image/webp',
 };
 
-function decodePath(pathname) {
+function decodePath(pathname: string): string[] | null {
   try {
     return pathname
       .split('/')
       .slice(1)
-      .map((segment) => decodeURIComponent(segment));
+      .map((segment: string) => decodeURIComponent(segment));
   } catch {
     return null;
   }
 }
 
 /** Match encoded deck routes by path segment, preferring the deepest matching ID. */
-export function resolveDeckRoute(pathname, decks) {
+export function resolveDeckRoute(pathname: string, decks: DevBackend[]) {
   const segments = decodePath(pathname);
   if (!segments) return null;
   const ordered = [...decks].sort((left, right) => {
@@ -60,22 +95,23 @@ export function resolveDeckRoute(pathname, decks) {
     ordered.find((deck) => {
       const id = deck.id.split('/');
       return (
-        segments.length > id.length && id.every((segment, index) => segments[index] === segment)
+        segments.length > id.length &&
+        id.every((segment: string, index: number) => segments[index] === segment)
       );
     }) ?? null
   );
 }
 
-function isUnknownSlidePage(pathname) {
+function isUnknownSlidePage(pathname: string) {
   const segments = decodePath(pathname);
-  return Boolean(segments && segments.length > 1 && /^\d+$/u.test(segments.at(-1)));
+  return Boolean(segments && segments.length > 1 && /^\d+$/u.test(segments.at(-1)!));
 }
 
-function configForDeck(config, deck) {
-  return config.profiles?.[deck.profile] ?? config;
+function configForDeck(config: NormalizedHubConfig, deck: HubDeck): HubProfile {
+  return (deck.profile ? config.profiles?.[deck.profile] : undefined) ?? config;
 }
 
-function runtimeKey(config, deck) {
+function runtimeKey(config: NormalizedHubConfig, deck: HubDeck) {
   const profile = configForDeck(config, deck);
   return JSON.stringify([
     deck.id,
@@ -86,7 +122,7 @@ function runtimeKey(config, deck) {
   ]);
 }
 
-function catalogInput(deck) {
+function catalogInput(deck: DevBackend) {
   return JSON.stringify([
     deck.id,
     deck.title,
@@ -97,12 +133,15 @@ function catalogInput(deck) {
   ]);
 }
 
-async function readThemeLabel(profile) {
+async function readThemeLabel(profile: HubProfile) {
   const theme = JSON.parse(await readFile(join(profile.theme, 'package.json'), 'utf8'));
   return `${theme.name}@${theme.version}`;
 }
 
-async function createBackend(config, deck) {
+async function createBackend(
+  config: NormalizedHubConfig,
+  deck: HubDeck & { categoryPath: string[]; order: number },
+): Promise<DevBackend> {
   const profile = configForDeck(config, deck);
   const options = {
     entry: deck.entry,
@@ -128,14 +167,14 @@ async function createBackend(config, deck) {
   };
 }
 
-function coversPath(deck) {
+function coversPath(deck: DevBackend) {
   return deck.cover ? resolve(deck.cover) : undefined;
 }
 
-function changedDeckFiles(deck, files) {
+function changedDeckFiles(deck: DevBackend, files: string[]) {
   const cover = coversPath(deck);
   return files.some(
-    (file) =>
+    (file: string) =>
       deck.snapshot.watchFiles.includes(file) ||
       file === deck.entry ||
       file.startsWith(`${dirname(deck.entry)}/`) ||
@@ -143,7 +182,7 @@ function changedDeckFiles(deck, files) {
   );
 }
 
-function thumbnailSource(deck, config, revision) {
+function thumbnailSource(deck: DevBackend, config: NormalizedHubConfig, revision: string) {
   const id = encodeDeckPath(deck.id);
   const query = `?revision=${revision}`;
   if (deck.cover) {
@@ -155,13 +194,19 @@ function thumbnailSource(deck, config, revision) {
     : withBasePath(config.basePath, `/thumbnails/${id}.png${query}`);
 }
 
-function writeNotFound(response) {
+function writeNotFound(response: ServerResponse) {
   response.statusCode = 404;
   response.setHeader('content-type', 'text/plain; charset=utf-8');
   response.end('Not found');
 }
 
-function proxyHttp(request, response, deck, basePath, navigation) {
+function proxyHttp(
+  request: IncomingMessage,
+  response: ServerResponse,
+  deck: DevBackend,
+  basePath: string,
+  navigation: Record<string, unknown> | undefined,
+) {
   const target = new URL(deck.server.origin);
   const upstream = httpRequest({
     hostname: target.hostname,
@@ -178,8 +223,8 @@ function proxyHttp(request, response, deck, basePath, navigation) {
   upstream.on('response', (incoming) => {
     const headers = { ...incoming.headers, 'cache-control': 'no-store' };
     if (incoming.headers['content-type']?.includes('text/html')) {
-      const chunks = [];
-      incoming.on('data', (chunk) => chunks.push(chunk));
+      const chunks: Buffer[] = [];
+      incoming.on('data', (chunk: Buffer) => chunks.push(chunk));
       incoming.on('end', () => {
         let html = Buffer.concat(chunks).toString();
         if (html.includes('</head>')) {
@@ -208,7 +253,12 @@ function proxyHttp(request, response, deck, basePath, navigation) {
   });
 }
 
-function writeSocketResponse(socket, status, statusMessage, headers = {}) {
+function writeSocketResponse(
+  socket: Duplex,
+  status: number,
+  statusMessage: string,
+  headers: Record<string, string | string[] | undefined> = {},
+) {
   const lines = [`HTTP/1.1 ${status} ${statusMessage}`];
   for (const [name, value] of Object.entries(headers)) {
     for (const item of Array.isArray(value) ? value : [value]) lines.push(`${name}: ${item}`);
@@ -217,7 +267,13 @@ function writeSocketResponse(socket, status, statusMessage, headers = {}) {
   socket.write(lines.join('\r\n'));
 }
 
-function proxyWebSocket(request, socket, head, deck, sockets) {
+function proxyWebSocket(
+  request: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  deck: DevBackend,
+  sockets: Map<Duplex, Duplex | undefined>,
+) {
   const target = new URL(deck.server.origin);
   const upstreamRequest = httpRequest({
     hostname: target.hostname,
@@ -226,7 +282,7 @@ function proxyWebSocket(request, socket, head, deck, sockets) {
     path: request.url,
     headers: { ...request.headers, host: target.host },
   });
-  let upstreamSocket;
+  let upstreamSocket: Duplex | undefined;
   const cleanup = () => {
     sockets.delete(socket);
     upstreamSocket?.destroy();
@@ -264,21 +320,26 @@ function proxyWebSocket(request, socket, head, deck, sockets) {
   upstreamRequest.end();
 }
 
-export async function startDev(initialConfig, port, resolveConfig, watchFiles = []) {
+export async function startDev(
+  initialConfig: NormalizedHubConfig,
+  port: number,
+  resolveConfig: () => Promise<NormalizedHubConfig>,
+  watchFiles: string[] = [],
+) {
   let config = initialConfig;
   const basePath = normalizeBasePath(initialConfig.basePath);
-  let backends = [];
-  let home;
-  let browserPromise;
+  let backends: DevBackend[] = [];
+  let home: ViteDevServer | undefined;
+  let browserPromise: Promise<import('playwright-core').Browser> | undefined;
   let closed = false;
-  let closePromise;
-  let timer;
+  let closePromise: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let refresh = Promise.resolve();
-  let captures = Promise.resolve();
+  let captures: Promise<unknown> = Promise.resolve();
   let refreshFailed = false;
-  const thumbnails = new Map();
-  const pendingFiles = new Set();
-  const tunnelSockets = new Map();
+  const thumbnails = new Map<string, Promise<Buffer>>();
+  const pendingFiles = new Set<string>();
+  const tunnelSockets = new Map<Duplex, Duplex | undefined>();
 
   async function close() {
     if (closePromise) return closePromise;
@@ -302,12 +363,14 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
   try {
     const { cliRequire } = await resolveRuntime(config.dependencyRoot);
     const { createServer, searchForWorkspaceRoot } = await import(
-      pathToFileURL(cliRequire.resolve('vite'))
+      pathToFileURL(cliRequire.resolve('vite')).href
     );
-    const { default: vue } = await import(pathToFileURL(cliRequire.resolve('@vitejs/plugin-vue')));
+    const { default: vue } = await import(
+      pathToFileURL(cliRequire.resolve('@vitejs/plugin-vue')).href
+    );
     for (const deck of config.decks) backends.push(await createBackend(config, deck));
 
-    function catalogDeck(deck) {
+    function catalogDeck(deck: DevBackend) {
       const revision = createHash('sha256')
         .update(JSON.stringify([deck.snapshot.sources, deck.version, deck.cover ?? null]))
         .digest('hex');
@@ -344,7 +407,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
       }
     }
 
-    function showError(error) {
+    function showError(error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       const stack = error instanceof Error ? error.stack || '' : '';
       home?.config.logger.error(stack || message);
@@ -356,7 +419,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
       refreshFailed = true;
     }
 
-    async function captureThumbnail(deck, key) {
+    async function captureThumbnail(deck: DevBackend, key: string) {
       if (!thumbnails.has(key)) {
         const capture = captures.then(async () => {
           if (closed) throw new Error('Development server closed');
@@ -377,17 +440,24 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
             viewport: { width: 1280, height: 720 },
             deviceScaleFactor: 0.5,
           });
-          const diagnostics = { pageErrors: [], consoleErrors: [], failedRequests: [] };
-          page.on('pageerror', (error) => diagnostics.pageErrors.push(error.message));
-          page.on('console', (message) => {
+          const diagnostics: {
+            pageErrors: string[];
+            consoleErrors: string[];
+            failedRequests: { url: string; error: string | undefined }[];
+          } = { pageErrors: [], consoleErrors: [], failedRequests: [] };
+          page.on('pageerror', (error: Error) => diagnostics.pageErrors.push(error.message));
+          page.on('console', (message: { type(): string; text(): string }) => {
             if (message.type() === 'error') diagnostics.consoleErrors.push(message.text());
           });
-          page.on('requestfailed', (request) => {
-            diagnostics.failedRequests.push({
-              url: request.url(),
-              error: request.failure()?.errorText,
-            });
-          });
+          page.on(
+            'requestfailed',
+            (request: { url(): string; failure(): { errorText: string } | null }) => {
+              diagnostics.failedRequests.push({
+                url: request.url(),
+                error: request.failure()?.errorText,
+              });
+            },
+          );
           try {
             await page.addInitScript(() => localStorage.setItem('slidev-wake-lock', 'false'));
             await page.goto(`${deck.server.origin}${deck.base}1`, {
@@ -442,7 +512,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
       return thumbnails.get(key);
     }
 
-    async function serveThumbnail(url, response, localPath) {
+    async function serveThumbnail(url: URL, response: ServerResponse, localPath: string) {
       const deck = backends.find((candidate) => {
         const id = encodeDeckPath(candidate.id);
         if (candidate.cover) {
@@ -462,7 +532,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
           response.setHeader('content-type', mimeTypes[extension] ?? 'application/octet-stream');
           response.end(bytes);
         } catch (error) {
-          if (error?.code === 'ENOENT') return writeNotFound(response);
+          if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return writeNotFound(response);
           throw error;
         }
         return;
@@ -483,7 +553,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
       }
     }
 
-    async function refreshCollection(files) {
+    async function refreshCollection(files: string[]) {
       if (closed) return;
       const nextConfig = await resolveConfig();
       const nextBasePath = normalizeBasePath(nextConfig.basePath);
@@ -557,7 +627,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
           return;
         }
 
-        home.watcher.add([
+        home!.watcher.add([
           nextConfig.sourceRoot,
           ...watchFiles,
           ...next.flatMap((deck) => [
@@ -580,12 +650,12 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
         const frontendEntryChanged =
           oldFrontendEntry !== JSON.stringify([config.frontendEntry, config.frontendRoot]);
         if (frontendEntryChanged) {
-          const entryModule = home.moduleGraph.getModuleById(frontendEntryResolvedId);
-          if (entryModule) home.moduleGraph.invalidateModule(entryModule);
+          const entryModule = home!.moduleGraph.getModuleById(frontendEntryResolvedId);
+          if (entryModule) home!.moduleGraph.invalidateModule(entryModule);
         }
         if (homeChanged || navigationChanged || frontendEntryChanged) {
           try {
-            home.ws.send({ type: 'full-reload', path: '*' });
+            home!.ws.send({ type: 'full-reload', path: '*' });
           } catch {
             // A successful config update remains published if the home socket is closing.
           }
@@ -598,7 +668,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
       }
     }
 
-    function changed(file) {
+    function changed(file: string) {
       if (closed || typeof file !== 'string') return;
       pendingFiles.add(resolve(file));
       clearTimeout(timer);
@@ -629,7 +699,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
         vue(),
         {
           name: 'slidock:home-entry-delete',
-          hotUpdate({ file, type }) {
+          hotUpdate({ file, type }: { file: string; type: string }) {
             if (
               resolve(file) === resolve(config.frontendEntry) &&
               (type === 'delete' || (type === 'update' && !existsSync(file)))
@@ -643,71 +713,90 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
         })),
         {
           name: 'slidock:dev',
-          resolveId(id) {
+          resolveId(id: string) {
             if (id === `${prefix}catalog.js`) return id;
           },
-          load(id) {
+          load(id: string) {
             if (id === `${prefix}catalog.js`)
               return `if (import.meta.hot) import.meta.hot.on('slidock:catalog', () => { document.querySelector('vite-error-overlay')?.remove(); window.dispatchEvent(new Event('slidock:catalog-update')); });`;
           },
-          configureServer(server) {
-            server.middlewares.use(async (request, response, next) => {
-              const url = new URL(request.url, 'http://localhost');
-              if (basePath !== '/' && url.pathname === basePath.slice(0, -1)) {
-                response.statusCode = 308;
-                response.setHeader('location', `${basePath}${url.search}`);
-                response.end();
-                return;
-              }
-              const localPath = stripBasePath(url.pathname, basePath);
-              if (localPath === null) {
-                if (
-                  /^\/@(?:vite|id|fs|react-refresh)(?:\/|$)/u.test(url.pathname) ||
-                  url.pathname.startsWith('/node_modules/.vite/')
-                )
-                  return next();
-                return writeNotFound(response);
-              }
-              try {
-                response.setHeader('cache-control', 'no-store');
-                if (localPath === '/catalog.json') {
-                  response.setHeader('content-type', 'application/json');
-                  response.end(JSON.stringify(catalog()));
-                } else if (
-                  localPath.startsWith('/thumbnails/') ||
-                  localPath.startsWith('/covers/')
-                ) {
-                  await serveThumbnail(url, response, localPath);
-                } else if (localPath === '/' || localPath === '/index.html') {
-                  const baseHtml = `<!doctype html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Slidock</title><link rel="icon" href="${asFsUrl(join(config.frontendRoot, 'assets/slidock.svg'))}"></head><body><div id="app"></div><script type="module" src="${frontendEntryId}"></script><script type="module" src="${prefix}catalog.js"></script></body></html>`;
-                  const html = injectHomeConfig(injectSiteBase(baseHtml, basePath), config.home);
-                  response.setHeader('content-type', 'text/html');
-                  response.end(await server.transformIndexHtml(basePath, html));
-                } else {
-                  const deck = resolveDeckRoute(localPath, backends);
-                  if (deck) proxyHttp(request, response, deck, basePath, config.navigation);
-                  else if (isUnknownSlidePage(localPath)) writeNotFound(response);
-                  else next();
+          configureServer(server: ViteDevServer) {
+            server.middlewares.use(
+              async (
+                request: IncomingMessage,
+                response: ServerResponse,
+                next: (err?: unknown) => void,
+              ) => {
+                const url = new URL(request.url!, 'http://localhost');
+                if (basePath !== '/' && url.pathname === basePath.slice(0, -1)) {
+                  response.statusCode = 308;
+                  response.setHeader('location', `${basePath}${url.search}`);
+                  response.end();
+                  return;
                 }
-              } catch (error) {
-                if (closed) writeNotFound(response);
-                else next(error);
-              }
-            });
-            server.httpServer?.on('upgrade', (request, socket, head) => {
-              const protocol = String(request.headers['sec-websocket-protocol'] ?? '')
-                .split(',')
-                .map((item) => item.trim());
-              const pathname = new URL(request.url, 'http://localhost').pathname;
-              const localPath = stripBasePath(pathname, basePath);
-              const deck = localPath === null ? null : resolveDeckRoute(localPath, backends);
-              if (deck) proxyWebSocket(request, socket, head, deck, tunnelSockets);
-              else if (protocol.includes('vite-hmr') || protocol.includes('vite-ping')) return;
-              else {
-                writeSocketResponse(socket, 404, 'Not Found');
-                socket.end();
-              }
-            });
+                const localPath = stripBasePath(url.pathname, basePath);
+                if (localPath === null) {
+                  if (
+                    /^\/@(?:vite|id|fs|react-refresh)(?:\/|$)/u.test(url.pathname) ||
+                    url.pathname.startsWith('/node_modules/.vite/')
+                  )
+                    return next();
+                  return writeNotFound(response);
+                }
+                try {
+                  response.setHeader('cache-control', 'no-store');
+                  if (localPath === '/catalog.json') {
+                    response.setHeader('content-type', 'application/json');
+                    response.end(JSON.stringify(catalog()));
+                  } else if (
+                    localPath.startsWith('/thumbnails/') ||
+                    localPath.startsWith('/covers/')
+                  ) {
+                    await serveThumbnail(url, response, localPath);
+                  } else if (localPath === '/' || localPath === '/index.html') {
+                    const baseHtml = `<!doctype html><html lang="ja"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Slidock</title><link rel="icon" href="${asFsUrl(join(config.frontendRoot, 'assets/slidock.svg'))}"></head><body><div id="app"></div><script type="module" src="${frontendEntryId}"></script><script type="module" src="${prefix}catalog.js"></script></body></html>`;
+                    const html = injectHomeConfig(
+                      injectSiteBase(baseHtml, basePath),
+                      (config.home ?? {}) as Record<string, unknown>,
+                    );
+                    response.setHeader('content-type', 'text/html');
+                    response.end(await server.transformIndexHtml(basePath, html));
+                  } else {
+                    const deck = resolveDeckRoute(localPath, backends);
+                    if (deck)
+                      proxyHttp(
+                        request,
+                        response,
+                        deck,
+                        basePath,
+                        config.navigation as Record<string, unknown> | undefined,
+                      );
+                    else if (isUnknownSlidePage(localPath)) writeNotFound(response);
+                    else next();
+                  }
+                } catch (error) {
+                  if (closed) writeNotFound(response);
+                  else next(error);
+                }
+              },
+            );
+            server.httpServer?.on(
+              'upgrade',
+              (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+                const protocol = String(request.headers['sec-websocket-protocol'] ?? '')
+                  .split(',')
+                  .map((item: string) => item.trim());
+                const pathname = new URL(request.url!, 'http://localhost').pathname;
+                const localPath = stripBasePath(pathname, basePath);
+                const deck = localPath === null ? null : resolveDeckRoute(localPath, backends);
+                if (deck) proxyWebSocket(request, socket, head, deck, tunnelSockets);
+                else if (protocol.includes('vite-hmr') || protocol.includes('vite-ping')) return;
+                else {
+                  writeSocketResponse(socket, 404, 'Not Found');
+                  socket.end();
+                }
+              },
+            );
           },
         },
       ],
@@ -731,7 +820,7 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
         },
       },
     });
-    home.watcher.add([
+    home!.watcher.add([
       config.sourceRoot,
       ...watchFiles,
       ...backends.flatMap((deck) => [
@@ -739,9 +828,9 @@ export async function startDev(initialConfig, port, resolveConfig, watchFiles = 
         ...(deck.cover ? [deck.cover] : []),
       ]),
     ]);
-    for (const event of ['change', 'add', 'unlink']) home.watcher.on(event, changed);
-    await home.listen();
-    return { url: home.resolvedUrls.local[0], close };
+    for (const event of ['change', 'add', 'unlink']) home!.watcher.on(event, changed);
+    await home!.listen();
+    return { url: home!.resolvedUrls.local[0], close };
   } catch (error) {
     await close();
     throw error;

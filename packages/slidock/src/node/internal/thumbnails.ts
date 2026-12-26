@@ -1,7 +1,7 @@
 import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { createServer } from './serve.mjs';
-import { normalizeBasePath, stripBasePath, withBasePath } from './base-path.mjs';
+import { createServer } from './serve.js';
+import { normalizeBasePath, stripBasePath, withBasePath } from './base-path.js';
 
 const DEFAULT_WIDTH = 1200;
 const DEFAULT_HEIGHT = 675;
@@ -9,18 +9,18 @@ const MAX_PNG_BYTES = 10 * 1024 * 1024;
 const SLIDE_SELECTOR = '.slidev-page[data-slidev-no="1"]';
 const URL_RESERVED = new Set(":/?#[]@!$&'()*+,;=%");
 
-function isInside(root, path) {
+function isInside(root: string, path: string) {
   const rel = relative(root, path);
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
 }
 
-function splitSafeDeckId(id) {
+function splitSafeDeckId(id: unknown): string[] | null {
   if (typeof id !== 'string') return null;
   const segments = id.split('/');
   if (
     !segments.length ||
     segments.some(
-      (segment) =>
+      (segment: string) =>
         !segment ||
         segment === '.' ||
         segment === '..' ||
@@ -34,38 +34,64 @@ function splitSafeDeckId(id) {
   return segments;
 }
 
-function encodePathSegments(segments) {
-  return segments.map((segment) => encodeURIComponent(segment)).join('/');
+function encodePathSegments(segments: string[]) {
+  return segments.map((segment: string) => encodeURIComponent(segment)).join('/');
 }
 
-function decodePathSegments(pathname, directoryIndex = false) {
+function decodePathSegments(pathname: string | null, directoryIndex = false): string[] | null {
   if (typeof pathname !== 'string' || !pathname.startsWith('/')) return null;
   try {
     return (directoryIndex ? pathname.replace(/\/$/, '') : pathname)
       .slice(1)
       .split('/')
-      .map((segment) => decodeURIComponent(segment));
+      .map((segment: string) => decodeURIComponent(segment));
   } catch {
     return null;
   }
 }
 
-function sameSegments(actual, expected) {
+function sameSegments(actual: string[] | null, expected: string[]) {
   return (
     actual !== null &&
     actual.length === expected.length &&
-    actual.every((segment, index) => segment === expected[index])
+    actual.every((segment: string, index: number) => segment === expected[index])
   );
 }
 
-function validateDecks(manifest, { allowEmpty = false, basePath = '/' } = {}) {
+interface ManifestDeck {
+  id: string;
+  entry: string;
+  pages: number;
+  thumbnail?: { src?: string };
+  [key: string]: unknown;
+}
+
+interface Manifest {
+  decks: ManifestDeck[];
+  staticRoutes?: { kind?: string };
+  basePath?: string;
+  [key: string]: unknown;
+}
+
+interface ValidatedDeck {
+  id: string;
+  segments: string[];
+  src: string;
+  entry: string;
+  directoryIndex: boolean;
+}
+
+function validateDecks(
+  manifest: Manifest,
+  { allowEmpty = false, basePath = '/' } = {},
+): ValidatedDeck[] {
   if (!Array.isArray(manifest?.decks) || (!allowEmpty && manifest.decks.length === 0)) {
     throw new Error('manifest.json must contain a decks array');
   }
 
-  const ids = new Set();
+  const ids = new Set<string>();
   const directoryIndex = manifest.staticRoutes?.kind === 'directory-index';
-  return manifest.decks.map((deck, index) => {
+  return manifest.decks.map((deck: ManifestDeck, index: number) => {
     const id = deck?.id;
     const segments = splitSafeDeckId(id);
     if (!segments) {
@@ -85,7 +111,7 @@ function validateDecks(manifest, { allowEmpty = false, basePath = '/' } = {}) {
     try {
       entry = new URL(deck.entry, 'http://slidev-lab.invalid');
     } catch (error) {
-      throw new Error(`manifest.json deck ${id} has an invalid entry: ${error.message}`);
+      throw new Error(`manifest.json deck ${id} has an invalid entry: ${(error as Error).message}`);
     }
     const localPathname = stripBasePath(entry.pathname, basePath);
     if (
@@ -104,15 +130,15 @@ function validateDecks(manifest, { allowEmpty = false, basePath = '/' } = {}) {
   });
 }
 
-function closeServer(server) {
+function closeServer(server: import('node:http').Server | null | undefined) {
   if (!server?.listening) return Promise.resolve();
-  return new Promise((resolveClose, rejectClose) => {
-    server.close((error) => (error ? rejectClose(error) : resolveClose()));
+  return new Promise<void>((resolveClose, rejectClose) => {
+    server.close((error?: Error) => (error ? rejectClose(error) : resolveClose()));
     server.closeAllConnections?.();
   });
 }
 
-async function closeQuietly(resource) {
+async function closeQuietly(resource: { close(): Promise<void> } | null | undefined) {
   try {
     await resource?.close();
   } catch {
@@ -120,10 +146,10 @@ async function closeQuietly(resource) {
   }
 }
 
-export async function waitForRenderedSlide(page, id) {
+export async function waitForRenderedSlide(page: import('playwright-core').Page, id: string) {
   await page.locator(SLIDE_SELECTOR).waitFor({ state: 'visible', timeout: 30_000 });
   await page.waitForFunction(
-    (selector) => {
+    (selector: string) => {
       const slide = document.querySelector(selector);
       if (!slide) return false;
       const rect = slide.getBoundingClientRect();
@@ -139,14 +165,14 @@ export async function waitForRenderedSlide(page, id) {
   });
 
   // CSS backgrounds do not appear in document.images, but are part of the slide.
-  await page.evaluate(async (selector) => {
+  await page.evaluate(async (selector: string) => {
     const slide = document.querySelector(selector);
-    const urls = new Set();
-    for (const element of [slide, ...slide.querySelectorAll('*')]) {
+    const urls = new Set<string>();
+    for (const element of [slide!, ...slide!.querySelectorAll('*')]) {
       for (const pseudo of [null, '::before', '::after']) {
         const background = getComputedStyle(element, pseudo).backgroundImage;
         for (const match of background.matchAll(/url\((?:"([^"]*)"|'([^']*)'|([^)]*))\)/g)) {
-          urls.add(match[1] ?? match[2] ?? match[3]);
+          urls.add((match[1] ?? match[2] ?? match[3]) as string);
         }
       }
     }
@@ -173,7 +199,7 @@ export async function waitForRenderedSlide(page, id) {
     );
   }, SLIDE_SELECTOR);
 
-  const state = await page.evaluate((selector) => {
+  const state = await page.evaluate((selector: string) => {
     const slide = document.querySelector(selector);
     return {
       images: [...document.images].map((image) => ({
@@ -186,10 +212,13 @@ export async function waitForRenderedSlide(page, id) {
   }, SLIDE_SELECTOR);
 
   if (!state.slideVisible) throw new Error(`deck ${id} first slide is not visible`);
-  const brokenImages = state.images.filter((image) => !image.complete || image.width === 0);
+  const brokenImages = state.images.filter(
+    (image: { complete: boolean; width: number; src: string }) =>
+      !image.complete || image.width === 0,
+  );
   if (brokenImages.length) {
     throw new Error(
-      `deck ${id} has image load errors: ${brokenImages.map((image) => image.src).join(', ')}`,
+      `deck ${id} has image load errors: ${brokenImages.map((image: { src: string }) => image.src).join(', ')}`,
     );
   }
 }
@@ -202,20 +231,31 @@ async function generateDeckThumbnail({
   outputWidth,
   outputHeight,
   basePath,
+}: {
+  browser: import('playwright-core').Browser;
+  origin: string;
+  root: string;
+  deck: ValidatedDeck;
+  outputWidth: number;
+  outputHeight: number;
+  basePath: string;
 }) {
   const context = await browser.newContext({
     viewport: { width: outputWidth, height: outputHeight },
   });
   try {
     const page = await context.newPage();
-    const failures = [];
-    page.on('pageerror', (error) => failures.push(`page error: ${error.message}`));
-    page.on('requestfailed', (request) => {
-      failures.push(
-        `request failed: ${request.method()} ${request.url()} (${request.failure()?.errorText || 'unknown error'})`,
-      );
-    });
-    page.on('response', (response) => {
+    const failures: string[] = [];
+    page.on('pageerror', (error: Error) => failures.push(`page error: ${error.message}`));
+    page.on(
+      'requestfailed',
+      (request: { method(): string; url(): string; failure(): { errorText: string } | null }) => {
+        failures.push(
+          `request failed: ${request.method()} ${request.url()} (${request.failure()?.errorText || 'unknown error'})`,
+        );
+      },
+    );
+    page.on('response', (response: { status(): number; url(): string }) => {
       if (response.status() >= 400) failures.push(`HTTP ${response.status()}: ${response.url()}`);
     });
 
@@ -282,9 +322,12 @@ async function generateDeckThumbnail({
         .join('/'),
     };
   } catch (error) {
-    throw new Error(`thumbnail generation failed for deck ${deck.id}: ${error.message}`, {
-      cause: error,
-    });
+    throw new Error(
+      `thumbnail generation failed for deck ${deck.id}: ${(error as Error).message}`,
+      {
+        cause: error,
+      },
+    );
   } finally {
     await closeQuietly(context);
   }
@@ -293,7 +336,7 @@ async function generateDeckThumbnail({
 const PLACEHOLDER_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="#f1f5f9"/><path d="M0 505 330 255l210 160 170-130 490 350v40H0z" fill="#dbe5ee"/><circle cx="900" cy="170" r="58" fill="#dbe5ee"/></svg>\n';
 
-function imageAsset(deckId, extension) {
+function imageAsset(deckId: string, extension: string) {
   const segments = deckId.split('/');
   const last = segments.pop();
   return join('covers', ...segments, `${last}${extension}`)
@@ -301,7 +344,7 @@ function imageAsset(deckId, extension) {
     .join('/');
 }
 
-function assetUrl(asset, basePath) {
+function assetUrl(asset: string, basePath: string) {
   return withBasePath(basePath, `/${asset.split('/').map(encodeURIComponent).join('/')}`);
 }
 
@@ -315,6 +358,15 @@ export async function prepareBuildThumbnails({
   chromiumExecutable,
   allowEmpty = false,
   basePath: requestedBasePath,
+}: {
+  siteRoot?: string;
+  mode?: 'auto' | 'none';
+  covers?: Record<string, string>;
+  outputWidth?: number;
+  outputHeight?: number;
+  chromiumExecutable?: string;
+  allowEmpty?: boolean;
+  basePath?: string;
 } = {}) {
   if (!siteRoot) throw new Error('siteRoot is required');
   if (!isAbsolute(siteRoot)) throw new Error('siteRoot must be an absolute path');
@@ -336,9 +388,12 @@ export async function prepareBuildThumbnails({
   try {
     manifest = JSON.parse(await readFile(resolve(root, 'manifest.json'), 'utf8'));
   } catch (error) {
-    throw new Error(`could not read ${resolve(root, 'manifest.json')}: ${error.message}`, {
-      cause: error,
-    });
+    throw new Error(
+      `could not read ${resolve(root, 'manifest.json')}: ${(error as Error).message}`,
+      {
+        cause: error,
+      },
+    );
   }
   const basePath = normalizeBasePath(requestedBasePath ?? manifest.basePath);
   const decks = validateDecks(manifest, { allowEmpty, basePath });
@@ -387,10 +442,10 @@ export async function prepareBuildThumbnails({
 
   const { chromium } = await import('playwright-core');
   const server = createServer(root, { basePath });
-  let browser;
+  let browser: import('playwright-core').Browser | undefined;
 
   try {
-    await new Promise((resolveListen, rejectListen) => {
+    await new Promise<void>((resolveListen, rejectListen) => {
       server.once('error', rejectListen);
       server.listen(0, '127.0.0.1', () => {
         server.removeListener('error', rejectListen);
@@ -428,7 +483,9 @@ export async function prepareBuildThumbnails({
   }
 }
 
-export async function generateThumbnails(options = {}) {
+export async function generateThumbnails(
+  options: Parameters<typeof prepareBuildThumbnails>[0] = {},
+) {
   const results = await prepareBuildThumbnails(options);
   return results.map(({ asset: _asset, ...thumbnail }) => thumbnail);
 }

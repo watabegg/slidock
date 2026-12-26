@@ -4,24 +4,24 @@ import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { gzipSync } from 'node:zlib';
 import { resolveRuntime } from '@slidock/slidev-adapter/runtime';
-import { injectHomeConfig, injectSiteBase } from './home-config.mjs';
-import { normalizeBasePath } from './base-path.mjs';
+import { injectHomeConfig, injectSiteBase } from './home-config.js';
+import { normalizeBasePath } from './base-path.js';
 import {
   nativePlayerDocument,
   publicRouting,
   staticFavicon,
   staticNotFound,
   writeStaticEntries,
-} from './static-entries.mjs';
+} from './static-entries.js';
 import {
   createFrontendEntryPlugin,
   frontendEntryId,
   resolveFrontendVue,
-} from './frontend-entry.mjs';
+} from './frontend-entry.js';
 
-async function listFiles(root) {
-  const files = [];
-  async function visit(directory) {
+async function listFiles(root: string) {
+  const files: string[] = [];
+  async function visit(directory: string) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const file = join(directory, entry.name);
       if (entry.isDirectory()) await visit(file);
@@ -32,7 +32,17 @@ async function listFiles(root) {
   return files;
 }
 
-export async function buildEmptyCollection(job) {
+export async function buildEmptyCollection(job: {
+  basePath: string;
+  nativePlayback: 'static' | 'legacy';
+  workDir: string;
+  dependencyRoot: string;
+  frontendEntry: string;
+  frontendRoot: string;
+  sourceRoot: string;
+  home?: Record<string, unknown>;
+  thumbnails: string;
+}) {
   const started = performance.now();
   const basePath = normalizeBasePath(job.basePath);
   const isStatic = job.nativePlayback === 'static';
@@ -47,10 +57,12 @@ export async function buildEmptyCollection(job) {
   );
 
   const runtime = await resolveRuntime(job.dependencyRoot);
-  const { build } = await import(pathToFileURL(runtime.cliRequire.resolve('vite')));
-  const { default: vue } = await import(
-    pathToFileURL(runtime.cliRequire.resolve('@vitejs/plugin-vue'))
-  );
+  const { build } = (await import(pathToFileURL(runtime.cliRequire.resolve('vite')).href)) as {
+    build: (config: Record<string, unknown>) => Promise<void>;
+  };
+  const { default: vue } = (await import(
+    pathToFileURL(runtime.cliRequire.resolve('@vitejs/plugin-vue')).href
+  )) as { default: () => unknown };
   const frontendEntryPlugin = createFrontendEntryPlugin(() => ({
     frontendEntry: job.frontendEntry,
     frontendRoot: job.frontendRoot,
@@ -98,8 +110,8 @@ export async function buildEmptyCollection(job) {
     switching: 'document-navigation',
     notes: 'stripped',
     groups: [],
-    commonAssets: [],
-    decks: [],
+    commonAssets: [] as string[],
+    decks: [] as string[],
     ...publicRouting(job.nativePlayback, basePath),
   };
   await writeFile(join(site, 'catalog.json'), `${JSON.stringify(catalog, null, 2)}\n`);

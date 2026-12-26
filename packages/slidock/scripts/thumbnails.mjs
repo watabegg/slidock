@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateThumbnails as generateThumbnailsService } from '../dist/node/internal/thumbnails.mjs';
+import { generateThumbnails as generateThumbnailsService } from '../dist/node/internal/thumbnails.js';
 
 export async function generateThumbnails({ siteRoot, ...options } = {}) {
   const chromiumExecutable = options.chromiumExecutable || process.env.CHROMIUM_EXECUTABLE;

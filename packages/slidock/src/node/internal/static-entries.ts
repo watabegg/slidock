@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { encodeDeckPath, isSlidockStaticEntry } from '@slidock/protocol/contracts';
+import {
+  encodeDeckPath,
+  isSlidockStaticEntry,
+  type SlidockStaticEntry,
+} from '@slidock/protocol/contracts';
 import { staticEntryPaths } from '@slidock/slidev-adapter/static-runtime';
 
 export const staticRoutes = { kind: 'directory-index', version: 1 };
@@ -19,9 +23,12 @@ const reserved = new Set([
   '404.html',
   'favicon.svg',
 ]);
-const foldSegment = (segment) => segment.normalize('NFC').toLowerCase();
+const foldSegment = (segment: string): string => segment.normalize('NFC').toLowerCase();
 
-export function normalizeNativePlayback(value, basePath) {
+export function normalizeNativePlayback(
+  value: string | undefined,
+  basePath: string,
+): 'static' | 'legacy' {
   if (value !== undefined && value !== 'static' && value !== 'legacy')
     throw new Error("nativePlayback must be 'static' or 'legacy'");
   if (value === 'legacy' && basePath !== '/')
@@ -29,7 +36,7 @@ export function normalizeNativePlayback(value, basePath) {
   return value ?? 'static';
 }
 
-export function validateStaticDeckId(id) {
+export function validateStaticDeckId(id: string): void {
   const segments = id.split('/');
   for (const segment of segments) {
     if (
@@ -46,18 +53,24 @@ export function validateStaticDeckId(id) {
     throw new Error(`Deck "${id}" conflicts with reserved output path "${segments[0]}"`);
 }
 
-export function deckEntry(basePath, id, nativePlayback) {
+export function deckEntry(basePath: string, id: string, nativePlayback: string): string {
   return `${basePath}${encodeDeckPath(id)}/1${nativePlayback === 'static' ? '/' : ''}`;
 }
 
-export function publicRouting(nativePlayback, basePath) {
+export function publicRouting(nativePlayback: string, basePath: string) {
   return nativePlayback === 'static' ? { basePath, staticRoutes } : {};
 }
 
 export function nativePlayerDocument(
-  nativePlayback,
-  basePath,
-  { decks = [], unsupportedDecks = [] } = {},
+  nativePlayback: string,
+  basePath: string,
+  {
+    decks = [],
+    unsupportedDecks = [],
+  }: {
+    decks?: Record<string, unknown>[];
+    unsupportedDecks?: Record<string, unknown>[];
+  } = {},
 ) {
   if (nativePlayback === 'static') {
     return {
@@ -71,12 +84,20 @@ export function nativePlayerDocument(
   return { schemaVersion: 1, protocolVersion: 1, decks, unsupportedDecks };
 }
 
-export function staticNotFound(basePath) {
+export function staticNotFound(basePath: string): string {
   return `<!doctype html><html lang="en"><meta charset="utf-8"><title>Not Found</title><h1>Not Found</h1><a href="${basePath}">Slidock</a></html>\n`;
 }
 
-export function checkOutputPaths(entries) {
-  const root = new Map();
+interface OutputNode {
+  segment: string;
+  file: boolean;
+  path: string;
+  owner: string;
+  children: Map<string, OutputNode>;
+}
+
+export function checkOutputPaths(entries: { path: string; owner: string }[]): void {
+  const root = new Map<string, OutputNode>();
   for (const { path, owner } of entries) {
     const segments = path.split('/');
     let directory = root;
@@ -112,9 +133,15 @@ function normalizeStaticEntry() {
   }
 }
 
-export function staticEntryHtml(html, context, bootstrapPath) {
+export function staticEntryHtml(
+  html: string,
+  context: SlidockStaticEntry,
+  bootstrapPath: string,
+): string {
   if (!isSlidockStaticEntry(context))
-    throw new Error(`Invalid static entry context for deck "${context.deckId}"`);
+    throw new Error(
+      `Invalid static entry context for deck "${(context as { deckId?: string }).deckId}"`,
+    );
   if (!html.includes('<head>')) throw new Error('Generated HTML has no opening head element');
   const json = JSON.stringify(context)
     .replaceAll('<', '\\u003c')
@@ -129,9 +156,19 @@ export function staticEntryHtml(html, context, bootstrapPath) {
   );
 }
 
-export async function writeStaticEntries({ site, entries, basePath, thumbnails }) {
+export async function writeStaticEntries({
+  site,
+  entries,
+  basePath,
+  thumbnails,
+}: {
+  site: string;
+  entries: { context: SlidockStaticEntry; html: string; cover?: string }[];
+  basePath: string;
+  thumbnails: string;
+}): Promise<void> {
   const outputPaths = [];
-  async function scan(prefix = '') {
+  async function scan(prefix: string = ''): Promise<void> {
     for (const file of await readdir(join(site, prefix), { withFileTypes: true })) {
       const path = prefix + file.name;
       if (file.isDirectory()) await scan(path + '/');
@@ -180,7 +217,7 @@ export async function writeStaticEntries({ site, entries, basePath, thumbnails }
   }
 }
 
-export function staticFavicon(html, basePath) {
+export function staticFavicon(html: string, basePath: string): string {
   return html.replace(
     '<head>',
     `<head><link rel="icon" type="image/svg+xml" href="${basePath}favicon.svg">`,

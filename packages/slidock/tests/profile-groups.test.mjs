@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildHub } from '../dist/node/build.js';
-import { compileContract, stableJson } from '../dist/node/internal/profile-contract.mjs';
+import { compileContract, stableJson } from '../dist/node/internal/profile-contract.js';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 

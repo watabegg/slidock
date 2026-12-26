@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildEngine } from './profiles.mjs';
+import { buildEngine } from './profiles.js';
 
-export async function runJobFile(jobPath) {
+export async function runJobFile(jobPath: string) {
   if (typeof jobPath !== 'string' || !isAbsolute(jobPath))
     throw new Error('Hub job entry requires an absolute JSON job path');
   const job = JSON.parse(await readFile(jobPath, 'utf8'));

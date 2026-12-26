@@ -1,6 +1,6 @@
-import { vendorFonts } from './internal/vendor-fonts.mjs';
-import { fingerprintOfflineSite } from './internal/fingerprint-offline.mjs';
-import { normalizeBasePath, withBasePath } from './internal/base-path.mjs';
+import { vendorFonts } from './internal/vendor-fonts.js';
+import { fingerprintOfflineSite } from './internal/fingerprint-offline.js';
+import { normalizeBasePath, withBasePath } from './internal/base-path.js';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';

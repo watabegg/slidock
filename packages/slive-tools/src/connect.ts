@@ -2,8 +2,8 @@ import path from 'node:path';
 import { parseRemoteSiteUrl } from '@slidock/protocol/contracts';
 import type { RemoteStageConfig } from './config.js';
 import { StageToolsError, withConfigLock, writeConfigAtomically } from './config.js';
-import { readAuthHeadersFile } from './auth-headers.mjs';
-import { fetchPlayerDocument, normalizeOrigin } from './connect-core.mjs';
+import { readAuthHeadersFile } from './auth-headers.js';
+import { fetchPlayerDocument, normalizeOrigin } from './connect-core.js';
 
 export type ConnectStageOptions = {
   origin: string;

@@ -12,8 +12,8 @@ import {
   normalizeNativePlayback,
   staticEntryHtml,
   validateStaticDeckId,
-} from '../src/node/internal/static-entries.mjs';
-import { createServer } from '../dist/node/internal/serve.mjs';
+} from '../dist/node/internal/static-entries.js';
+import { createServer } from '../dist/node/internal/serve.js';
 
 const repository = fileURLToPath(new URL('../../../', import.meta.url));
 const bin = fileURLToPath(new URL('../dist/node/bin/slidock.js', import.meta.url));

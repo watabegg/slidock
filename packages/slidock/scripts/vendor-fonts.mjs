@@ -1,6 +1,6 @@
 import { relative, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { vendorFonts as vendorFontsService } from '../dist/node/internal/vendor-fonts.mjs';
+import { vendorFonts as vendorFontsService } from '../dist/node/internal/vendor-fonts.js';
 
 const REPO_ROOT = resolve(join(fileURLToPath(import.meta.url), '../..'));
 

@@ -3,7 +3,7 @@ const MANIFEST_PATH = 'native-player.json';
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 
-export function normalizeOrigin(input) {
+export function normalizeOrigin(input: string): string {
   if (typeof input !== 'string' || input.length === 0)
     throw new Error('provide a root URL, for example https://slides.example.com');
   // oxlint-disable-next-line no-control-regex -- Reject control characters at the URL/path boundary.
@@ -22,7 +22,7 @@ export function normalizeOrigin(input) {
   try {
     url = new URL(input);
   } catch (error) {
-    throw new Error(`invalid URL: ${error.message}`, { cause: error });
+    throw new Error(`invalid URL: ${(error as Error).message}`, { cause: error });
   }
   if (url.username || url.password) throw new Error('URL credentials are not allowed');
   if (url.protocol !== 'https:' && url.protocol !== 'http:')
@@ -44,7 +44,7 @@ export function normalizeOrigin(input) {
 
 export { validatePlayerDocument };
 
-async function readBoundedBody(response, endpoint) {
+async function readBoundedBody(response: Response, endpoint: string): Promise<Buffer> {
   const declaredLength = response.headers.get('content-length');
   if (
     declaredLength !== null &&
@@ -78,14 +78,16 @@ async function readBoundedBody(response, endpoint) {
 
 class ManifestBodyError extends Error {}
 
-function makeRequestHeaders(authHeaders) {
-  const headers = { accept: 'application/json' };
+function makeRequestHeaders(
+  authHeaders: Record<string, string> | undefined,
+): Record<string, string> {
+  const headers: Record<string, string> = { accept: 'application/json' };
   for (const name of Object.keys(authHeaders ?? {})) {
     const normalizedName = name.toLowerCase();
     const previousName = Object.keys(headers).find((key) => key.toLowerCase() === normalizedName);
     if (previousName) delete headers[previousName];
     Object.defineProperty(headers, name, {
-      value: authHeaders[name],
+      value: authHeaders![name],
       enumerable: true,
       configurable: true,
       writable: true,
@@ -94,13 +96,12 @@ function makeRequestHeaders(authHeaders) {
   return headers;
 }
 
-/**
- * @param {string} origin
- * @param {{ fetchImpl?: typeof fetch; requestHeaders?: Record<string, string> }} [options]
- */
 export async function fetchPlayerDocument(
-  origin,
-  { fetchImpl = globalThis.fetch, requestHeaders } = {},
+  origin: string,
+  {
+    fetchImpl = globalThis.fetch,
+    requestHeaders,
+  }: { fetchImpl?: typeof fetch; requestHeaders?: Record<string, string> } = {},
 ) {
   const site = parseRemoteSiteUrl(origin);
   const endpoint = `${site.siteUrl}${MANIFEST_PATH}`;
@@ -126,9 +127,8 @@ export async function fetchPlayerDocument(
         throw new Error(
           `could not fetch ${endpoint}: request failed with configured authentication headers`,
         );
-      const detail = error.cause?.message
-        ? `${error.message} (${error.cause.message})`
-        : error.message;
+      const err = error as Error & { cause?: Error };
+      const detail = err.cause?.message ? `${err.message} (${err.cause.message})` : err.message;
       throw new Error(`could not fetch ${endpoint}: ${detail}`, { cause: error });
     }
     if (response.status >= 300 && response.status < 400)

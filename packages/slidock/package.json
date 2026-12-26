@@ -29,8 +29,8 @@
       "import": "./dist/node/index.js"
     },
     "./serve": {
-      "types": "./dist/node/internal/serve.d.mts",
-      "import": "./dist/node/internal/serve.mjs"
+      "types": "./dist/node/internal/serve.d.ts",
+      "import": "./dist/node/internal/serve.js"
     },
     "./client": {
       "types": "./dist/client/index.d.ts",

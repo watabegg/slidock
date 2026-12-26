@@ -3,7 +3,7 @@ import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import test from 'node:test';
-import { injectSlideNavigationConfig } from '../src/node/internal/slide-navigation-config.mjs';
+import { injectSlideNavigationConfig } from '../dist/node/internal/slide-navigation-config.js';
 
 const bundled = await build({
   entryPoints: [

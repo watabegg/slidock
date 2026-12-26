@@ -8,13 +8,9 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import { devHub } from '../dist/node/index.js';
-import { resolveDeckRoute } from '../dist/node/internal/dev.mjs';
-import {
-  normalizeBasePath,
-  stripBasePath,
-  withBasePath,
-} from '../dist/node/internal/base-path.mjs';
-import { injectHomeConfig, injectSiteBase } from '../dist/node/internal/home-config.mjs';
+import { resolveDeckRoute } from '../dist/node/internal/dev.js';
+import { normalizeBasePath, stripBasePath, withBasePath } from '../dist/node/internal/base-path.js';
+import { injectHomeConfig, injectSiteBase } from '../dist/node/internal/home-config.js';
 
 test(
   'development discovers a deck created during the initial watcher scan',

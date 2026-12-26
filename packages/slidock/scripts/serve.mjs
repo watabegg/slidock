@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createServerService } from '../dist/node/internal/serve.mjs';
+import { createServer as createServerService } from '../dist/node/internal/serve.js';
 
 export function createServer(siteRoot) {
   return createServerService(resolve(siteRoot));
