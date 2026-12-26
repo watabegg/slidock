@@ -234,6 +234,9 @@ function renderScreen(screen: PresenterViewModel['screen']): void {
   if (document.body.classList.contains('library-open') !== library) closePopover(false);
   document.body.classList.toggle('library-open', library);
   setHidden(byId('library'), !library);
+  // The presentation stays rendered behind the library (see style.css), so keep it out of focus order.
+  byId('presentation').inert = library;
+  byId('controls').inert = library;
 }
 
 function renderTitle(vm: PresenterViewModel): void {

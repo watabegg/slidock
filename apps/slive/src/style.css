@@ -1513,7 +1513,10 @@ body.library-open #controls {
   left: 0;
   width: 100%;
   height: calc(100vh - 130px);
-  visibility: hidden;
+  /* Not visibility:hidden: WebView2 stops requestAnimationFrame in a hidden subtree's iframe,
+     so the standby frame would never acknowledge rendering. presenter-view sets inert. */
+  opacity: 0;
+  pointer-events: none;
 }
 body.audience #titlebar,
 body.audience #app-alerts,
