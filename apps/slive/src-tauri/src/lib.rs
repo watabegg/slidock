@@ -5,6 +5,9 @@ mod player;
 pub mod server;
 pub mod site_url;
 
+#[cfg(any(windows, test))]
+pub mod windows_display;
+
 pub mod catalog;
 
 pub mod preferences;

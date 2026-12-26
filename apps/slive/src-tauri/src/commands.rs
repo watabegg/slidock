@@ -743,7 +743,7 @@ pub(crate) fn displays(window: WebviewWindow) -> Result<Vec<Display>, String> {
         .enumerate()
         .map(|(index, m)| Display {
             index,
-            name: m.name().cloned(),
+            name: crate::window::display_name(m),
             width: m.size().width,
             height: m.size().height,
             x: m.position().x,

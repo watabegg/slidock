@@ -6,6 +6,81 @@ use tauri_runtime::ResizeDirection;
 
 const EDGE_RESIZE: bool = true;
 
+pub(crate) fn display_name(monitor: &tauri::Monitor) -> Option<String> {
+    #[cfg(windows)]
+    return monitor
+        .name()
+        .map(|name| slive::windows_display::display_name(name));
+    #[cfg(not(windows))]
+    monitor.name().cloned()
+}
+
+#[cfg(windows)]
+pub(crate) fn activate(window: &WebviewWindow) -> tauri::Result<()> {
+    fit_to_work_area(window, None);
+    window.show()?;
+    // tao retries foreground activation on Windows only for visible, restored windows.
+    if let Err(error) = window.set_focus() {
+        eprintln!("Slive focus: {error}");
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn fit_to_work_area(
+    window: &WebviewWindow,
+    target: Option<tauri::PhysicalPosition<i32>>,
+) {
+    use slive::windows_display::fit_axis;
+    use tauri::{PhysicalPosition, PhysicalSize};
+
+    let monitor = target
+        .and_then(|p| {
+            window
+                .monitor_from_point(p.x.into(), p.y.into())
+                .ok()
+                .flatten()
+        })
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let (Some(monitor), Ok(pos), Ok(outer), Ok(inner)) = (
+        monitor,
+        window.outer_position(),
+        window.outer_size(),
+        window.inner_size(),
+    ) else {
+        return;
+    };
+    // tauri-runtime-wry falls back to the monitor bounds if GetMonitorInfoW fails.
+    let area = monitor.work_area();
+    let (x, width) = fit_axis(
+        pos.x,
+        outer.width,
+        inner.width,
+        area.position.x,
+        area.size.width,
+    );
+    let (y, height) = fit_axis(
+        pos.y,
+        outer.height,
+        inner.height,
+        area.position.y,
+        area.size.height,
+    );
+    let size = PhysicalSize::new(width, height);
+    let position = PhysicalPosition::new(x, y);
+    if size != inner {
+        if let Err(error) = window.set_size(size) {
+            eprintln!("Slive resize: {error}");
+        }
+    }
+    if position != pos {
+        if let Err(error) = window.set_position(position) {
+            eprintln!("Slive placement: {error}");
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PresenterWindowState {

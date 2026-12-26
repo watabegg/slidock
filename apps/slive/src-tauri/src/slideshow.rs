@@ -91,7 +91,7 @@ fn observe(window: &WebviewWindow) -> Actual {
     if let Some((index, monitor)) = containing.next() {
         if same_rect(monitor) && containing.next().is_none() {
             actual.display_index = Some(index);
-            actual.display_name = monitor.name().cloned();
+            actual.display_name = crate::window::display_name(monitor);
             actual.fullscreen = Some(&pos == monitor.position() && &size == monitor.size());
         }
     }
@@ -209,7 +209,7 @@ fn request(
     let display_name = display_index
         .map(|index| monitors.get(index).ok_or(UiErrorCode::InvalidRequest))
         .transpose()?
-        .and_then(|monitor| monitor.name().cloned());
+        .and_then(crate::window::display_name);
     Ok(Request {
         display_index,
         display_name,
@@ -233,6 +233,9 @@ fn place(
     if window.is_minimized().unwrap_or(false) {
         window.unminimize()?;
     }
+    // Fit the restored bounds before entering fullscreen so Escape restores them too.
+    #[cfg(windows)]
+    crate::window::fit_to_work_area(window, position);
     if fullscreen {
         if let Some(position) = position {
             return window.set_fullscreen_on_monitor(tauri::PhysicalPosition::new(

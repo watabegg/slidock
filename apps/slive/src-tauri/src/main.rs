@@ -41,11 +41,15 @@ fn show_setup() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![setup_connect])
         .setup(|app| {
-            WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("startup.html".into()))
-                .title("Slive")
-                .inner_size(720., 480.)
-                .on_navigation(|url| slive::setup::is_setup_page("setup", url))
-                .build()?;
+            let _window =
+                WebviewWindowBuilder::new(app, "setup", WebviewUrl::App("startup.html".into()))
+                    .title("Slive")
+                    .visible(!cfg!(windows))
+                    .inner_size(720., 480.)
+                    .on_navigation(|url| slive::setup::is_setup_page("setup", url))
+                    .build()?;
+            #[cfg(windows)]
+            window::activate(&_window)?;
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -71,10 +75,13 @@ fn show_startup_error(message: String) {
             }
         })
         .setup(|app| {
-            WebviewWindowBuilder::new(app, "startup", WebviewUrl::App("startup.html".into()))
+            let _window = WebviewWindowBuilder::new(app, "startup", WebviewUrl::App("startup.html".into()))
                 .title("Slive")
+                .visible(!cfg!(windows))
                 .inner_size(720., 480.)
                 .build()?;
+            #[cfg(windows)]
+            window::activate(&_window)?;
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -323,6 +330,7 @@ fn run() -> Result<(), String> {
             .icon(tauri::include_image!("icons/128x128@2x.png"))?
             .theme(theme)
             .decorations(false)
+            .visible(!cfg!(windows))
             .inner_size(1180., 820.)
             .on_navigation(allow_navigation.clone())
             .build()?;
@@ -340,6 +348,8 @@ fn run() -> Result<(), String> {
             .inner_size(960., 600.)
             .on_navigation(allow_navigation)
             .build()?;
+            #[cfg(windows)]
+            window::activate(&presenter)?;
             #[cfg(target_os = "linux")]
             {
                 use gtk::prelude::*;

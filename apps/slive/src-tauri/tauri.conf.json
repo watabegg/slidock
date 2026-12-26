@@ -20,6 +20,11 @@
     "license": "MIT",
     "shortDescription": "Slidev presentation controller",
     "windows": {
+      "nsis": {
+        "languages": ["Japanese", "English"],
+        "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico"
+      },
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
         "silent": true
