@@ -276,7 +276,10 @@ export async function installConsumer({
     manager === 'npm'
       ? ['install', '--no-audit', '--no-fund', '--no-progress']
       : ['install', '--no-frozen-lockfile', '--no-color'];
-  args.push('--prefer-offline', ...(await configureInstallRetries(root, manager)));
+  // npm trusts cached registry metadata under --prefer-offline: a long-lived cache then fails on
+  // newer versions, or silently drops optional native bindings such as Rollup's.
+  if (manager !== 'npm') args.push('--prefer-offline');
+  args.push(...(await configureInstallRetries(root, manager)));
   const command = manager === 'npm' ? npmCommand(args) : [manager, args];
   const installed = await runChecked(...command, {
     cwd: root,
@@ -905,7 +908,6 @@ async function verifyFrontendConsumer(root, registryUrl) {
       '--no-audit',
       '--no-fund',
       '--no-progress',
-      '--prefer-offline',
       ...(await configureInstallRetries(fixtureRoot, 'npm')),
     ],
     {

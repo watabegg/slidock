@@ -159,6 +159,8 @@ CARGO_BUILD_JOBS=2 cargo test --locked --manifest-path apps/slive/Cargo.toml -p 
 
 ### ジョブ構成と変更検出
 
+Checks は main への push、プルリクエスト、手動実行で起動する。main 以外のブランチは push だけでは起動せず、プルリクエストを開いたときに検証する。タグの push でも起動しない。
+
 `rust-core` は `needs` を持たず毎回実行し、`portable`・`server`・`framework`・`native` の 4 ジョブは [scripts/ci-changes.mjs](../scripts/ci-changes.mjs) を実行する `changes` ジョブの完了だけを待って並列に実行可能となる（実際に並列で開始できるかはランナー枠に依存する）。以前は `portable` → `rust-core` → `native` を直列で実行していたが、`native` は必要なビルドを自身のジョブ内で行うため、`portable` や `rust-core` の完了を待たない。
 
 `changes` ジョブは `git diff --no-renames -z` を使い、`push` では `before..after` 全体の差分、プルリクエストでは `merge-base(base.sha, head.sha)..head.sha` の差分を対象に、追加・削除および改名時の旧新両方のパスを収集する。差分の比較ができない場合、初回 `push` のゼロ SHA の場合、未知のイベントの場合、および `workflow_dispatch` による手動実行の場合は、すべての重い検証を実行する判定にする。
