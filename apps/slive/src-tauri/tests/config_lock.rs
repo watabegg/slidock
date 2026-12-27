@@ -102,7 +102,7 @@ fn killing_rust_writer_releases_config_lock() {
 fn node_and_rust_writers_exclude_each_other_and_recover_after_kill() {
     fn node_writer(path: &Path) -> Command {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packages/slive-tools/tests/fixtures/config-lock-writer.mjs");
+            .join("../../../packages/slive-tools/tests/fixtures/config-lock-writer.ts");
         let mut command = Command::new("node");
         command.arg(fixture).arg(path);
         command
