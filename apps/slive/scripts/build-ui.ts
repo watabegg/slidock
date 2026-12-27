@@ -4,7 +4,6 @@ import { copyFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
-import { buildProtocol } from '@slidock/protocol/build';
 
 const stageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -18,7 +17,11 @@ export function buildNativeUi() {
       'TypeScript is missing. Run pnpm install --frozen-lockfile at the repository root.',
     );
   }
-  buildProtocol();
+  // A process, not an import: the script is not part of the published package, and packages do not
+  // reach into each other with relative imports.
+  execFileSync(process.execPath, [resolve(stageRoot, '../../packages/protocol/scripts/build.ts')], {
+    stdio: 'inherit',
+  });
   execFileSync(
     process.execPath,
     [compiler, '--noEmit', '-p', resolve(stageRoot, 'tsconfig.json')],

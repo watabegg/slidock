@@ -11,8 +11,7 @@
       "types": "./dist/contracts/index.d.ts",
       "import": "./dist/contracts/index.js"
     },
-    "./bridge": "./dist/deck-bridge.js",
-    "./build": "./scripts/build.ts"
+    "./bridge": "./dist/deck-bridge.js"
   },
   "scripts": {
     "build": "node scripts/build.ts",
@@ -24,11 +23,7 @@
     "typescript": "6.0.3"
   },
   "files": [
-    "dist",
-    "scripts/build.ts",
-    "src",
-    "tsconfig.json",
-    "tsconfig.build.json"
+    "dist"
   ],
   "engines": {
     "node": ">=24.22.1"
