@@ -28,7 +28,7 @@ jobs:
           node-version: 24.22.1
       - name: Select heavy suites (manual runs and unknown inputs run all)
         id: paths
-        run: node scripts/ci-changes.mjs
+        run: node scripts/ci-changes.ts
   portable:
     needs: changes
     runs-on: ubuntu-24.04
@@ -185,7 +185,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.npm-cache.outputs.path }}
-          key: npm-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('pnpm-lock.yaml', 'scripts/verify-packed-framework.mjs') }}
+          key: npm-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('pnpm-lock.yaml', 'scripts/verify-packed-framework.ts') }}
           restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-node24-
       - run: pnpm install --frozen-lockfile
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
