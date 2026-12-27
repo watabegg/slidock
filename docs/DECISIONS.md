@@ -468,4 +468,4 @@ Windows の static build において、`pathe` が返す `/` 区切りの `root
 
 Checks の `push` を main に限定した。ブランチの push とプルリクエスト、main の push とリリースタグの push で、同じコミットに対して全ジョブが二重に走っていたためである。ブランチはプルリクエストで検証し、タグのコミットは main への push で検証済みとして扱う。プルリクエストのないブランチは自動では検証されないので、必要なら手動実行する。
 
-`verify-packed-framework.mjs` の npm インストールから `--prefer-offline` を外した。npm は古いキャッシュのメタデータを再検証せずに使い、新しい版を解決できないか、Rollup のネイティブバインディングのような任意依存を黙って省く。キャッシュが長く残るローカル環境で `verify:packed-framework` と `verify:static-subpath` が失敗していた。pnpm 側の指定は失敗が出ていないため残している。
+`verify-packed-framework.ts` の npm インストールから `--prefer-offline` を外した。npm は古いキャッシュのメタデータを再検証せずに使い、新しい版を解決できないか、Rollup のネイティブバインディングのような任意依存を黙って省く。キャッシュが長く残るローカル環境で `verify:packed-framework` と `verify:static-subpath` が失敗していた。pnpm 側の指定は失敗が出ていないため残している。

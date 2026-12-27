@@ -4,8 +4,8 @@ import { createRequire } from 'node:module';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { HubBuildError, type HubBuildOptions } from './config.js';
-import { normalizeBasePath } from './internal/base-path.mjs';
-import { normalizeNativePlayback } from './internal/static-entries.mjs';
+import { normalizeBasePath } from './internal/base-path.js';
+import { normalizeNativePlayback } from './internal/static-entries.js';
 
 export type SlidockConfig = Omit<
   HubBuildOptions,
@@ -167,7 +167,7 @@ function validateConfig(value: unknown, configPath?: string): Record<string, unk
 
   try {
     const basePath = normalizeBasePath(value.basePath as string | undefined);
-    normalizeNativePlayback(value.nativePlayback, basePath);
+    normalizeNativePlayback(value.nativePlayback as string | undefined, basePath);
   } catch (error) {
     throw configError(error instanceof Error ? error.message : String(error), error);
   }

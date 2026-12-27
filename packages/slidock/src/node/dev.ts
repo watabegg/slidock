@@ -1,6 +1,6 @@
 import { normalizeHubConfig } from './config.js';
 import type { HubBuildOptions, NormalizedHubConfig } from './config.js';
-import { startDev } from './internal/dev.mjs';
+import { startDev } from './internal/dev.js';
 
 export interface HubDevOptions extends HubBuildOptions {
   port?: number;

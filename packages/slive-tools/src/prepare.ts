@@ -15,7 +15,7 @@ import {
   loadSlidevParser,
   readManifestSnapshot,
   resolveManifestSources,
-} from './prepare-core.mjs';
+} from './prepare-core.js';
 
 type ManifestDeck = {
   id: string;

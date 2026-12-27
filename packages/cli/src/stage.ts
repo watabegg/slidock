@@ -304,7 +304,7 @@ async function runStageDoctor(parsed: ParsedCommand, cwd: string, json: boolean)
             const site = parseRemoteSiteUrl(runtime.viewerOrigin);
             if (site.origin !== runtime.viewerOrigin) throw new Error('noncanonical viewerOrigin');
             normalizedOrigin = site.origin;
-          } else normalizedOrigin = normalizeOrigin(runtime.viewerOrigin);
+          } else normalizedOrigin = normalizeOrigin(runtime.viewerOrigin as string);
           targetReady = true;
         } catch {
           targetReady = false;

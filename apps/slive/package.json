@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build:ui": "node scripts/build-ui.mjs",
-    "test": "node --test scripts/*.test.mjs"
+    "build:ui": "node scripts/build-ui.ts",
+    "test": "node --test scripts/*.test.ts"
   },
   "dependencies": {
     "@slidock/protocol": "workspace:*",

@@ -3,11 +3,11 @@
   "type": "module",
   "scripts": {
     "typecheck": "vue-tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.client.json",
-    "build": "pnpm --filter @slidock/protocol build && pnpm --filter @slidock/slidev-adapter build && pnpm build:node && pnpm build:client && node scripts/build.mjs",
-    "serve": "node scripts/serve.mjs artifacts/module-graph-offline/site 4174",
-    "test": "node --test scripts/fingerprint-offline.test.mjs scripts/native-player.test.mjs tests/*.test.mjs",
-    "verify:library": "node scripts/verify-library.mjs artifacts/module-graph-offline/site",
-    "thumbnails": "node scripts/thumbnails.mjs artifacts/module-graph-offline/site",
+    "build": "pnpm --filter @slidock/protocol build && pnpm --filter @slidock/slidev-adapter build && pnpm build:node && pnpm build:client && node scripts/build.ts",
+    "serve": "node scripts/serve.ts artifacts/module-graph-offline/site 4174",
+    "test": "node --test scripts/fingerprint-offline.test.ts scripts/native-player.test.ts tests/*.test.ts",
+    "verify:library": "node scripts/verify-library.ts artifacts/module-graph-offline/site",
+    "thumbnails": "node scripts/thumbnails.ts artifacts/module-graph-offline/site",
     "build:node": "tsc -p tsconfig.node.json",
     "build:client": "tsc -p tsconfig.client.json"
   },
@@ -29,8 +29,8 @@
       "import": "./dist/node/index.js"
     },
     "./serve": {
-      "types": "./dist/node/internal/serve.d.mts",
-      "import": "./dist/node/internal/serve.mjs"
+      "types": "./dist/node/internal/serve.d.ts",
+      "import": "./dist/node/internal/serve.js"
     },
     "./client": {
       "types": "./dist/client/index.d.ts",

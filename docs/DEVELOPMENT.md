@@ -64,15 +64,15 @@ pnpm exec playwright install --with-deps chromium
 
 ### localhost:4174 の実行元
 
-`pnpm dev:slidock` → `scripts/dev-official-themes.mjs` → `@slidock/slidock` の `devHub()` という順に起動します。Node API はビルド済みの `packages/slidock/dist/node/` から読み込まれます。
+`pnpm dev:slidock` → `scripts/dev-official-themes.ts` → `@slidock/slidock` の `devHub()` という順に起動します。Node API はビルド済みの `packages/slidock/dist/node/` から読み込まれます。
 
 | 対象 | 編集する場所 |
 | --- | --- |
 | デモのホーム | `examples/official-themes/App.vue`（`home.ts` からマウント） |
 | 共通 Vue コンポーネントと CSS | `packages/slidock/src/frontend/` |
 | デモの資料 | `examples/official-themes/slides/` |
-| 資料・テーマ・ホームの指定 | `scripts/official-themes-config.mjs` |
-| 開発サーバー本体 | `packages/slidock/src/node/dev.ts`、`src/node/internal/dev.mjs` |
+| 資料・テーマ・ホームの指定 | `scripts/official-themes-config.ts` |
+| 開発サーバー本体 | `packages/slidock/src/node/dev.ts`、`src/node/internal/dev.ts` |
 
 開発時は Vite がホームを配信し、資料ごとの Slidev 開発サーバーへ振り分けます。Node 側の実装変更は再ビルド・再起動が必要です。静的ビルドの出力先は `packages/slidock/artifacts/official-themes/site/` で、`preview:slidock` がその内容を配信します。`apps/slidock-server`（既定4180番）と `apps/slidock-worker` は公開・配信用の別エントリーポイントです。
 
@@ -95,7 +95,7 @@ pnpm exec playwright install --with-deps chromium
 | アダプター | `packages/adapter-cloudflare`, `packages/adapter-node` | Cloudflare Worker および Node.js 環境向けバインディング接続 |
 | 永続化層 | `packages/storage-s3`, `packages/storage-gcs`, `packages/state-postgres` | S3 / GCS 成果物保存、PostgreSQL の配信・公開ジョブストア実装 |
 | アプリ | `apps/slidock-server`, `apps/slidock-worker` | 各プラットフォーム向けサーバーのエントリーポイント |
-| ランタイム | `apps/slidock-worker/scripts/build-runtime.mjs` | 共有ランタイムアセットの生成 |
+| ランタイム | `apps/slidock-worker/scripts/build-runtime.ts` | 共有ランタイムアセットの生成 |
 
 ローカル開発時はランタイムをビルドした上でローカル変更を許可して起動します。
 
@@ -161,7 +161,7 @@ CARGO_BUILD_JOBS=2 cargo test --locked --manifest-path apps/slive/Cargo.toml -p 
 
 Checks は main への push、プルリクエスト、手動実行で起動する。main 以外のブランチは push だけでは起動せず、プルリクエストを開いたときに検証する。タグの push でも起動しない。
 
-`rust-core` は `needs` を持たず毎回実行し、`portable`・`server`・`framework`・`native` の 4 ジョブは [scripts/ci-changes.mjs](../scripts/ci-changes.mjs) を実行する `changes` ジョブの完了だけを待って並列に実行可能となる（実際に並列で開始できるかはランナー枠に依存する）。以前は `portable` → `rust-core` → `native` を直列で実行していたが、`native` は必要なビルドを自身のジョブ内で行うため、`portable` や `rust-core` の完了を待たない。
+`rust-core` は `needs` を持たず毎回実行し、`portable`・`server`・`framework`・`native` の 4 ジョブは [scripts/ci-changes.ts](../scripts/ci-changes.ts) を実行する `changes` ジョブの完了だけを待って並列に実行可能となる（実際に並列で開始できるかはランナー枠に依存する）。以前は `portable` → `rust-core` → `native` を直列で実行していたが、`native` は必要なビルドを自身のジョブ内で行うため、`portable` や `rust-core` の完了を待たない。
 
 `changes` ジョブは `git diff --no-renames -z` を使い、`push` では `before..after` 全体の差分、プルリクエストでは `merge-base(base.sha, head.sha)..head.sha` の差分を対象に、追加・削除および改名時の旧新両方のパスを収集する。差分の比較ができない場合、初回 `push` のゼロ SHA の場合、未知のイベントの場合、および `workflow_dispatch` による手動実行の場合は、すべての重い検証を実行する判定にする。
 
@@ -174,9 +174,9 @@ Checks は main への push、プルリクエスト、手動実行で起動す�
 | ジョブ | 実行条件 | 検証コマンド・対象 | 依存サービス・前提 |
 | --- | --- | --- | --- |
 | `portable` | 毎回 | `pnpm build:packages`、`pnpm check`（`lint`, `format:check`, `typecheck`, `test`, `check:boundaries`）、軽量ビルド `pnpm build:workers` / `pnpm build:slive-ui`（重い検証内または専用ステップ） | PostgreSQL `hub` サービスと `HUB_TEST_DATABASE_URL` を維持し、`pnpm check` の DB テストを有効のまま実行 |
-| `portable` | 条件付き | `pnpm verify:portable --skip-checks`（`build:slidock`, `verify:slidock`, `verify:web-customization`, `build:slidock:fixtures`, `verify:slidock:fixtures`, `slive:prepare`, `build:slive-ui`, `node apps/slive/scripts/verify-remote.mjs`, `build:example:watabegg`, `verify:example:watabegg`, `verify:workers`［`build:workers` を含む］, `pnpm --filter @slidock/workers verify:fixtures`, `pnpm --filter @slidock/workers verify:auth` をすべて保持）、`pnpm verify:packed-cli` | 直前の `pnpm check` 成功を前提に `--skip-checks` を指定 |
+| `portable` | 条件付き | `pnpm verify:portable --skip-checks`（`build:slidock`, `verify:slidock`, `verify:web-customization`, `build:slidock:fixtures`, `verify:slidock:fixtures`, `slive:prepare`, `build:slive-ui`, `node apps/slive/scripts/verify-remote.ts`, `build:example:watabegg`, `verify:example:watabegg`, `verify:workers`［`build:workers` を含む］, `pnpm --filter @slidock/workers verify:fixtures`, `pnpm --filter @slidock/workers verify:auth` をすべて保持）、`pnpm verify:packed-cli` | 直前の `pnpm check` 成功を前提に `--skip-checks` を指定 |
 | `server` | 条件付き | `pnpm verify:packed-server`、`pnpm verify:server`、`pnpm verify:publication-jobs`（後者 2 つは `build:workers` を含む） | PostgreSQL `hub` と破棄可能な `127.0.0.1:55461/hub_jobs` を別サービスとして維持 |
-| `framework` | 条件付き | `pnpm verify:packed-framework`、`pnpm verify:framework-frontend`、`pnpm verify:pages`（`verify-pages-subpath.mjs` と `verify-pages-dev.mjs` の両方） | なし |
+| `framework` | 条件付き | `pnpm verify:packed-framework`、`pnpm verify:framework-frontend`、`pnpm verify:pages`（`verify-pages-subpath.ts` と `verify-pages-dev.ts` の両方） | なし |
 | `rust-core` | 毎回 | `cargo test --locked --manifest-path apps/slive/Cargo.toml -p slive-core -p slive` | `needs` なしで開始 |
 | `native` | 条件付き | `pnpm build:slidock:fixtures`、`xvfb-run -a dbus-run-session -- sh -c 'pnpm verify:workers-slive && pnpm verify:slive'` | `changes` の完了後、自身のジョブ内でビルドするため `portable` や `rust-core` の完了待ち不要 |
 
@@ -226,7 +226,7 @@ Checks は main への push、プルリクエスト、手動実行で起動す�
 
 `SLIDEV_LAB_DEPENDENCY_ROOT` は実験用です。新しい API や CLI ではこれらを使用せず、明示的な設定を参照してください。
 
-現行 Slive のフレーム維持・描画待ち・競合処理は `apps/slive/scripts/verify-flicker.mjs` で検証します。過去版の比較ハーネスと計測記録は [DECISIONS.md](DECISIONS.md) 内の固定 Git リンクから参照できます。
+現行 Slive のフレーム維持・描画待ち・競合処理は `apps/slive/scripts/verify-flicker.ts` で検証します。過去版の比較ハーネスと計測記録は [DECISIONS.md](DECISIONS.md) 内の固定 Git リンクから参照できます。
 
 ## ランタイムアップグレードのローカル検証
 
