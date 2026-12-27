@@ -37,7 +37,6 @@ const player = validatePlayerDocument(
 | --- | --- |
 | `@slidock/protocol` (`/contracts` alias) | Types and validators for Catalog, Discovery v1/v2/v3, site URLs, publication jobs, and the iframe bridge (no runtime dependencies) |
 | `@slidock/protocol/bridge` | Browser iframe bridge script (`dist/deck-bridge.js`, IIFE format) |
-| `@slidock/protocol/build` | In-repository build script (Node.js only) |
 
 ## Related Packages and Documentation
 

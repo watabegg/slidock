@@ -37,7 +37,6 @@ const player = validatePlayerDocument(
 | --- | --- |
 | `@slidock/protocol`（`/contracts` 別名） | Catalog・Discovery v1/v2/v3・サイト URL・公開ジョブ・iframe ブリッジの型とバリデータ（実行時依存なし） |
 | `@slidock/protocol/bridge` | ブラウザ向け iframe ブリッジスクリプト（`dist/deck-bridge.js`、IIFE 形式） |
-| `@slidock/protocol/build` | リポジトリ内ビルド用スクリプト（Node.js 専用） |
 
 ## 関連パッケージ・ドキュメント
 
